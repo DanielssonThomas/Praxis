@@ -434,6 +434,7 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
     return JSON.stringify(await readConnection(root)) === JSON.stringify(state) &&
       (await managedMcpPackage())?.build === mcpPackage?.build;
   }
+  let upgradeWork = false;
   async function recoverPreviousMcp(peer) {
     if (process.platform !== "win32" || !["legacy", "stale"].includes(peer.state) ||
         !state.installWorker || !state.workerModelReady || activating || dispatcherPlacement.pending) return false;
@@ -449,6 +450,7 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
       ports: { manager: state.manager.port, worker: state.worker.port }, ...(runtime && { workerRuntime: runtime }) };
     const { PRAXIS_HERMES_API_KEY: _dynamicGatewayKey, ...ownerEnvironment } = environment;
     return recoverIdleManagedMcp({ root, state, python, releaseRoot, board, environment: ownerEnvironment, key: operatorDigest, observed: peer, observe: observeMcp,
+      onPendingWork() { upgradeWork = true; },
       async verify() {
         return await verifiedStartup() && await verifiedProfiles() &&
           !activation?.pending() && !desktopDispatcherPlacement(root, state).pending &&
@@ -624,7 +626,9 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
       if (refresh === "pending" || activation?.catalogInFlight()) return false;
       if (activation?.pending()) return false;
       const current = activation ? await readConnection(root) : state;
-      serviceState = current ? (await observeMcp(current)).state : "blocked";
+      const observation = current ? await observeMcp(current) : { state: "blocked" };
+      if (upgradeWork && JSON.stringify(observation) !== JSON.stringify(firstObservation)) upgradeWork = false;
+      serviceState = observation.state;
       // A foreground refresh may clear an obsolete warning. Only the monitor can launch a gateway.
       if (serviceState === "current" && (gatewayFailure || managerGateway?.recovery()) &&
           await probeGateway(current.managerProfile, current.manager) === "ready") {
@@ -642,7 +646,7 @@ export async function restoreDesktopConnection(root, mirrorChanges, onUpgrade) {
       if (serviceState === "blocked") return "unverified";
       if (!mcpPackage) return "repair";
       if (serviceState === "absent") return "reopen";
-      return "previous";
+      return upgradeWork ? "upgradeWork" : "previous";
     },
     async jiraAdmission(binding, expected) {
       const result = await readHeldJiraAdmission(root, binding, expected);

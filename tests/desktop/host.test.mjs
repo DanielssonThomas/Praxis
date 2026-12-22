@@ -193,7 +193,7 @@ test("Manager status refuses a newly selected profile during the readiness check
 test("an offline Manager still refreshes recovery after the service listener changes", async t => {
   const desktop = `
     export async function restoreDesktopConnection() {
-      const observed = ["unverified", undefined];
+      const observed = ["upgradeWork", "unverified", undefined];
       let hint = "previous";
       return {
         async ready() { hint = observed.shift(); return !hint; },
@@ -211,7 +211,7 @@ test("an offline Manager still refreshes recovery after the service listener cha
     PRAXIS_HERMES_API_KEY: "synthetic-desktop-connection",
     PRAXIS_OPERATOR_TOKEN_DIGEST: "a".repeat(64),
   }, "praxis-manager");
-  for (const recovery of ["unverified", "probe"]) {
+  for (const recovery of ["upgradeWork", "unverified", "probe"]) {
     const status = await (await probe()).json();
     assert.equal(status.managerConnection, "unavailable");
     assert.equal(status.managerRecovery, recovery);

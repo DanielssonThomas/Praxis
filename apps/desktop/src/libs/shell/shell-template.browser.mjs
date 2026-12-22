@@ -276,17 +276,23 @@ test("a verified older Manager service explains the safe next step until recover
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = { async invoke(command) {
         if (command === "host_status") return { stage: "ready", nodeVersion: "24.22.3", deviceOperator: true,
-          managerConnection: window.recovered ? "connected" : "unavailable", managerRecovery: "previous", retryAfterMs: 100 };
+          managerConnection: window.recovered ? "connected" : "unavailable", managerRecovery: window.hint ?? "previous", retryAfterMs: 100 };
         if (command === "host_diagnostics") return null;
         throw { code: "unavailable", message: "Unavailable" };
       } };
     },
   });
-  const hint = page.getByText("An earlier Manager service is still running. Let active jobs finish, then close and reopen Praxis.");
+  const hint = page.getByText("Praxis kept the earlier Manager service because it could not verify a safe update. Check Activity and System health. If no work is active, close and reopen Praxis.", { exact: true });
   await hint.waitFor();
   await page.getByRole("button", { name: "Open Setup" }).waitFor();
-  await page.evaluate(() => { window.recovered = true; });
+  await capture(page, "manager-update-unverified");
+  await page.evaluate(() => { window.hint = "upgradeWork"; });
+  const work = page.getByText("Praxis found unfinished work during the Manager update. Check Activity and Overview. Once work is complete, close and reopen Praxis.", { exact: true });
+  await work.waitFor({ timeout: 5_000 });
   await hint.waitFor({ state: "hidden" });
+  await capture(page, "manager-update-pending");
+  await page.evaluate(() => { window.recovered = true; });
+  await work.waitFor({ state: "hidden", timeout: 5_000 });
 });
 
 test("an inconclusive Manager probe explains the next step and clears on recovery", async t => {

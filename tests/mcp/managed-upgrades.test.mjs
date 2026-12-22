@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import { ApprovalService } from "@praxis/approvals";
 import { managerOwnerBinding } from "@praxis/mcp";
 import { defaultSettings } from "@praxis/settings";
@@ -485,6 +486,45 @@ test("simultaneous managed MCP startup cannot enter the same Setup writer fence"
   assert.equal(await withManagedMcpStartup(root, () => "next startup"), "next startup");
 });
 
+test("an idle handoff tolerates a short writer but never retires through a held lock", { timeout: 10_000 }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-mcp-short-writer-")));
+  const path = join(root, "operations.sqlite");
+  new OperationalStore(path).close();
+  const competing = new DatabaseSync(path, { timeout: 0 });
+  const writer = new Worker(`
+    const { parentPort, workerData } = require("node:worker_threads");
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(workerData);
+    db.exec("BEGIN IMMEDIATE");
+    parentPort.once("message", () => setTimeout(() => { db.exec("COMMIT"); db.close(); }, 100));
+    parentPort.postMessage("locked");
+  `, { eval: true, workerData: path });
+  t.after(async () => {
+    await writer.terminate();
+    competing.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  let calls = 0;
+  const handoff = {
+    board: "b".repeat(64),
+    onPendingWork: () => assert.fail("A writer alone does not prove a pending job"),
+    proveAndRetire(candidates) {
+      calls++;
+      assert.deepEqual(candidates, []);
+      assert.throws(() => competing.exec("BEGIN IMMEDIATE"), { errcode: 5 });
+      return true;
+    },
+  };
+  await once(writer, "message");
+  assert.equal(fenceIdleManagedMcpOperations(path), undefined, "a probe must still yield immediately");
+  writer.postMessage("release");
+  assert.equal(await fenceIdleManagedMcpOperations(path, handoff), true);
+  competing.exec("BEGIN IMMEDIATE");
+  try { assert.equal(await fenceIdleManagedMcpOperations(path, handoff), false); }
+  finally { competing.exec("ROLLBACK"); }
+  assert.equal(calls, 1, "no second or uncertain retirement");
+});
+
 test("the upgrade writer fence preserves durable queued controls", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "praxis-mcp-operation-fence-")));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
@@ -501,6 +541,10 @@ test("the upgrade writer fence preserves durable queued controls", async (t) => 
     writer.recordTask({ schemaVersion: 1, id: "task_managed_upgrade", title: "Retain deployed queue" });
     writer.management.enqueue({ id: "event_managed_upgrade", kind: "direction", taskId: "task_managed_upgrade", instruction: "Keep queued" }, Date.now());
     const queued = writer.management.list();
+    let pending = 0;
+    assert.equal(await fenceIdleManagedMcpOperations(path, { board: "b".repeat(64), onPendingWork: () => pending++,
+      proveAndRetire: () => assert.fail("Queued control must block retirement") }), false);
+    assert.equal(pending, 1);
     assert.equal(fenceIdleManagedMcpOperations(path), undefined);
     assert.deepEqual(writer.management.list(), queued);
   } finally { writer.close(); }
@@ -558,7 +602,10 @@ test("the maintenance handoff fences ended Worker history for an exact native ow
   other.exec("BEGIN IMMEDIATE; ROLLBACK");
   other.prepare(`INSERT INTO worker_application_lease (id,worker_id,owner_pid,source_identity,input_digest,status)
     VALUES ('lease',?,?,?,?, 'releasing')`).run(id, process.pid, "source", "input");
-  assert.equal(await fenceIdleManagedMcpOperations(path, { board, proveAndRetire: () => assert.fail("Live application lease") }), false);
+  let pending = 0;
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, onPendingWork: () => pending++,
+    proveAndRetire: () => assert.fail("Live application lease") }), false);
+  assert.equal(pending, 1);
 
   other.exec("DELETE FROM worker_application_lease");
   const interruptedStore = new OperationalStore(path);

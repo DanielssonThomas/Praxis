@@ -46,7 +46,7 @@ const desktopConnection: {
   workspaceManager?: ManagerWorkspaceAccess;
   activation?: ManagedManagerActivation & { publishedSharedSuccessor?: ProveSharedManagerReview };
   ready(): Promise<boolean>;
-  managerRecovery(): "previous" | "unverified" | "reopen" | "repair" | "pending" | undefined;
+  managerRecovery(): "previous" | "upgradeWork" | "unverified" | "reopen" | "repair" | "pending" | undefined;
   readManagerContext(sessionId: string): Promise<unknown>;
   readManagerSkills(): Promise<unknown>;
   readManagerWorkerCatalog?: ReadManagerWorkerCatalog;

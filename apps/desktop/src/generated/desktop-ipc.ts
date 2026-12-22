@@ -2065,7 +2065,7 @@ export type ManagerPreferences_Serialize = {
 
 export type ManagerProfileIssue = "reporting_reserved" | "reporter_unavailable";
 
-export type ManagerRecovery = "previous" | "unverified" | "reopen" | "repair" | "pending" | "probe" | "capabilities";
+export type ManagerRecovery = "previous" | "upgradeWork" | "unverified" | "reopen" | "repair" | "pending" | "probe" | "capabilities";
 
 export type ManagerResource = ManagerResource_Serialize | ManagerResource_Deserialize;
 
