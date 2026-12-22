@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { defaultSettings } from "@praxis/settings";
 import { OperationalStore } from "@praxis/state";
 
@@ -578,18 +578,29 @@ test("System health remains a redacted diagnostic when no Manager or workspace i
   assert.equal((await fetch(endpoint, { method: "POST" })).status, 405);
 });
 
-test("System health checks the selected repository, Activity history, metering and sync independently", { timeout: 15_000 }, async (t) => {
+async function selectedHealthHost(t) {
   const managed = await mkdtemp(join(tmpdir(), "praxis-health-managed-"));
   t.after(() => rm(managed, { recursive: true, force: true }));
   await writeFile(join(managed, "jira-mirror.json"), "{}");
   const stale = Math.floor(Date.now() / 1000) - 181;
   const syncReceipt = join(managed, "jira-mirror-status.json");
   await writeFile(syncReceipt, JSON.stringify({ checkedAt: new Date(stale * 1_000), notices: ["canary-session-data"] }));
+  let probes = 0;
+  const gateway = createServer((_request, response) => {
+    probes++;
+    response.writeHead(503).end();
+  });
+  gateway.listen(0, "127.0.0.1");
+  t.after(async () => {
+    gateway.closeAllConnections();
+    await new Promise(resolve => gateway.close(resolve));
+  });
+  await once(gateway, "listening");
   const operator = "system-health-operator-secret-canary";
   const { origin, home, settings } = await startOwnedHost(t, {
     PRAXIS_MANAGED_HOME: managed,
     PRAXIS_OPERATOR_TOKEN_DIGEST: createHash("sha256").update(operator).digest("hex"),
-    PRAXIS_HERMES_ORIGIN: "http://127.0.0.1:9/p/praxis-manager",
+    PRAXIS_HERMES_ORIGIN: `http://127.0.0.1:${gateway.address().port}/p/praxis-manager`,
     PRAXIS_HERMES_API_KEY: "system-health-provider-secret-canary",
   }, "praxis-manager");
   const workspaceRoot = await realpath(home);
@@ -607,27 +618,55 @@ test("System health checks the selected repository, Activity history, metering a
     }]);
   } finally { store.close(); }
   const endpoint = new URL("/api/desktop/system-health", origin);
-  async function checks() {
-    const response = await fetch(endpoint, { signal: AbortSignal.timeout(10_000) });
+  return { endpoint, settings, syncReceipt, stale, probes: () => probes };
+}
+
+// Keep the same host across the settings change, but give each bounded observation
+// its own deadline. A slow first read must not consume the second read's budget.
+describe("System health on a selected workspace", { concurrency: false }, () => {
+  const cleanup = new AsyncDisposableStack();
+  let fixture;
+  before(async () => {
+    fixture = await selectedHealthHost({ after: callback => cleanup.defer(callback) });
+  }, { timeout: 10_000 });
+  after(() => cleanup.disposeAsync(), { timeout: 5_000 });
+
+  async function checks(phase) {
+    const response = await fetch(fixture.endpoint, { signal: AbortSignal.timeout(10_000) })
+      .catch(() => assert.fail(`System health request failed during ${phase}`));
     assert.equal(response.status, 200);
-    const body = await response.text();
-    assert.doesNotMatch(body, /canary|praxis-health-managed|praxis-desktop-host|workspace_health/);
+    const body = await response.text().catch(() => assert.fail(`System health response interrupted during ${phase}`));
+    assert.ok(!/canary|praxis-health-managed|praxis-desktop-host|workspace_health/.test(body),
+      "System health must redact private workspace data");
     return Object.fromEntries(JSON.parse(body).checks.map(check => [check.id, check]));
   }
-  const first = await checks();
-  assert.deepEqual(Object.fromEntries(Object.entries(first).map(([id, check]) => [id, check.state])), {
-    manager: "unavailable", workers: "unconfigured", provider: "unverified", board: "unconfigured",
-    repositories: "unavailable", worktrees: "unconfigured", approvals: "ready", metering: "ready", sync: "stale",
+
+  test("System health checks the selected repository, Activity history, metering and sync independently", { timeout: 15_000 }, async () => {
+    const first = await checks("initial status");
+    assert.ok(fixture.probes() > 0, "the selected Manager must be checked");
+    assert.deepEqual(Object.fromEntries(Object.entries(first).map(([id, check]) => [id, check.state])), {
+      manager: "unavailable", workers: "unconfigured", provider: "unverified", board: "unconfigured",
+      repositories: "unavailable", worktrees: "unconfigured", approvals: "ready", metering: "ready", sync: "stale",
+    });
+    assert.equal(first.sync.observedAt, fixture.stale);
   });
-  assert.equal(first.sync.observedAt, stale);
-  await writeFile(settings, "invalid-settings-secret-canary");
-  await writeFile(syncReceipt, JSON.stringify({ checkedAt: new Date(Date.now() + 60_000) }));
-  const after = await checks();
-  assert.equal(after.metering.state, "unavailable");
-  assert.equal(after.approvals.state, "ready");
-  assert.equal(after.sync.state, "unavailable");
-  assert.equal(after.sync.observedAt, undefined);
-  assert.equal((await fetch(endpoint, { headers: { origin: "https://example.invalid" } })).status, 403);
+
+  test("System health keeps Activity available after settings and sync become invalid", { timeout: 15_000 }, async () => {
+    await writeFile(fixture.settings, "invalid-settings-secret-canary");
+    await writeFile(fixture.syncReceipt, JSON.stringify({ checkedAt: new Date(Date.now() + 60_000) }));
+    const changed = await checks("changed settings");
+    assert.equal(changed.metering.state, "unavailable");
+    assert.equal(changed.approvals.state, "ready");
+    assert.equal(changed.sync.state, "unavailable");
+    assert.equal(changed.sync.observedAt, undefined);
+  });
+
+  test("System health denies a foreign origin", { timeout: 5_000 }, async () => {
+    const response = await fetch(fixture.endpoint, {
+      signal: AbortSignal.timeout(2_000), headers: { origin: "https://example.invalid" },
+    });
+    assert.equal(response.status, 403);
+  });
 });
 
 test("System health never creates a board or invokes Hermes when the existing board is missing or locked", { timeout: 10_000 }, async (t) => {
