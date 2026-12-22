@@ -77,6 +77,37 @@ test('all registered desktop, operator and scoped operations have an inventory c
   assert.deepEqual([...paths].filter(path => !mapped.has(path)), [], 'Unclassified host routes');
 });
 
+function listedActions(guide) {
+  const table = guide.split('## Actions and outcomes')[1].split('###')[0];
+  return table.split(/\r?\n/).filter(row => row.startsWith('| '))
+    .flatMap(row => names(row.split('|')[1], /`([a-z_]+)`/g)).sort();
+}
+
+test('operator and paired desktop requests match the guide and reserve the desktop decision', async t => {
+  const require = createRequire(import.meta.url);
+  const offline = async () => assert.fail('discovery must not make a host request');
+  const operator = await listTools(t, createServer(require, offline));
+  const paired = await listTools(t, clientServer(require, {}, offline));
+  const actions = tools => [...tools.find(tool => tool.name === 'desktop_request').inputSchema.properties.action.enum].sort();
+  const expected = actions(operator);
+  assert.ok(expected.length && !expected.includes('review_desktop_request'));
+  assert.deepEqual(actions(paired), expected);
+  const listed = listedActions(read('docs/mcp/desktop-requests.md'));
+  assert.deepEqual(listed, expected, 'list every supported action exactly once');
+  const decision = read('docs/mcp/coverage.md').split(/\r?\n/).filter(row => row.includes('`native:review_desktop_request`'));
+  assert.equal(decision.length, 1);
+  assert.deepEqual(names(decision[0], /`native:([a-z_]+)`/g), ['review_desktop_request'],
+    'separate the native decision from the actions a client can request');
+});
+
+test('missing, duplicate and desktop-only actions change the documented inventory', () => {
+  const guide = read('docs/mcp/desktop-requests.md');
+  const expected = listedActions(guide);
+  for (const change of ['', '`export_report`, `export_report`', '`review_desktop_request`']) {
+    assert.notDeepEqual(listedActions(guide.replace('| `export_report` |', '| ' + change + ' |')), expected);
+  }
+});
+
 test('a newly registered operation is reported as unclassified', () => {
   assert.deepEqual(unclassified({ native: ['existing', 'new_command'] }, '`native:existing`'), ['native:new_command']);
 });
