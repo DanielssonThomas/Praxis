@@ -227,14 +227,14 @@ export class HermesWorktreeService implements TaskDelegation {
     else this.store.close();
   }
 
-  private readonly lastMeterCheck = new Map<string, number>();
+  private readonly lastMeterCheck = new Map<string, { allocationId: string; at: number }>();
 
   /** Headless accounting only: no dispatch, verification or checkout cleanup. */
   async collectCompletionActuals() {
     const candidates = this.lifecycle.list().filter(({ record }) => record.native && record.board === this.board.worktreeBoard);
     const batchSize = 8;
     const pending: PendingMeasurement[] = [];
-    const missed = new Set<string>();
+    const allocations = new Set(candidates.map(({ record }) => record.id));
     const retryBefore = Date.now() - 60_000;
     let remaining = batchSize;
     for (let offset = 0; offset < candidates.length; offset += batchSize) {
@@ -267,9 +267,9 @@ export class HermesWorktreeService implements TaskDelegation {
             const id = workerUsageId(record, interval);
             const usage = this.store.getUsage(id);
             if (usage?.metering === "reported" && usage.sessionId === record.sessionId) attempt.usage = usage;
-            if (!usage) {
-              const last = this.lastMeterCheck.get(id) ?? 0;
-              if (last) missed.add(id);
+            if (usage) this.lastMeterCheck.delete(id);
+            else {
+              const last = this.lastMeterCheck.get(id)?.at ?? 0;
               if ((!last || last <= retryBefore) && (!next || last <= next.last))
                 next = { item, id, attempt: { ...attempt, endedAt }, last };
             }
@@ -279,10 +279,10 @@ export class HermesWorktreeService implements TaskDelegation {
         if (next) pending.push(next);
       }
     }
-    // Keep retry order for unresolved attempts plus one minute of recent misses.
-    // Evicting by count makes an old miss appear new and can starve the next card.
-    for (const [id, last] of this.lastMeterCheck) {
-      if (last <= retryBefore && !missed.has(id)) this.lastMeterCheck.delete(id);
+    // A native scan can omit a card or some attempts even after the delay expires.
+    // Forget a miss only after measurement or removal from the local allocation list.
+    for (const [id, { allocationId }] of this.lastMeterCheck) {
+      if (!allocations.has(allocationId)) this.lastMeterCheck.delete(id);
     }
     // Probe at most one interval per card. Give new measurements priority over delayed
     // sessions, then rotate through older misses without rescanning a card per retry.
@@ -302,7 +302,7 @@ export class HermesWorktreeService implements TaskDelegation {
       const counts = this.board.workerUsage?.(scope(record), attempt);
       this.lastMeterCheck.delete(id);
       if (!counts) {
-        this.lastMeterCheck.set(id, Date.now());
+        this.lastMeterCheck.set(id, { allocationId: record.id, at: Date.now() });
         continue;
       }
       const usage = usageSchema.parse({ schemaVersion: 1, id, sessionId: record.sessionId, metering: "reported", ...counts });

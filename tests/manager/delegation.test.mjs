@@ -3237,6 +3237,34 @@ test("headless accounting retains a missing measurement through partial observat
   assert.equal(reads.at(-1), "1");
 });
 
+test("a partial scan after expiry preserves the retry order of missing measurements", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board, store, runtime } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const { record } = store.workerWorktrees.findRequest(requestId);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const reads = [];
+  board.workerUsage = (_scope, run) => { reads.push(run.runId); };
+  const scan = async (...ids) => {
+    board.observed = { board: "fixture", taskId: record.native.taskId, runId: String(ids.at(-1)), status: "archived",
+      workerSettled: true, release: true, attempts: ids.map(i => ({ runId: String(i),
+        startedAt: new Date(i * 5000).toISOString(), endedAt: new Date(i * 5000 + 3000).toISOString() })) };
+    await runtime.collectCompletionActuals();
+    now += 5000;
+  };
+  await scan(1);
+  await scan(2);
+  now += 60_000;
+  await scan(3);
+  await scan(1, 2, 3);
+  assert.deepEqual(reads, ["1", "2", "3", "1"], "a brief omission cannot make the most recent miss look new");
+  await scan(1, 2, 3);
+  assert.equal(reads.at(-1), "2");
+});
+
 test("headless accounting yields within a long retry history and defers missing counters", async t => {
   const f = await fixture(t);
   const { workspaceId, board, store, runtime } = f;
