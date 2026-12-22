@@ -126,7 +126,8 @@ const activity = await approvalRoutesFromEnv((codex || hermesWorktrees) && {
   },
 }, desktopConnection?.activation?.apiKey);
 const kanban = await kanbanRoutesFromEnv(async () => readTicketEstimate(await readSettings(config).then(s => s.budgets).catch(() => undefined)),
-  hermesWorktrees && (async (workspaceId, tasks) => hermesWorktrees.retainedTicketExecution(workspaceId, tasks, await activity?.list() ?? [])),
+  hermesWorktrees && ((workspaceId, tasks, page) => hermesWorktrees.retainedTicketExecution(workspaceId, tasks,
+    async () => await activity?.list() ?? [], page)),
   hermesWorktrees && ((request) => hermesWorktrees.ticketExecutionAction(request)),
   loadJiraMcp && ((store, target, confirm) => verifyJiraMcpIntake(loadJiraMcp, store, target, confirm)));
 const overview = await overviewRoutesFromEnv(activity?.list, codex && (() => codex.list()), hermesWorktrees && (() => hermesWorktrees.list()),

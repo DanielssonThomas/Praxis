@@ -581,12 +581,15 @@ export class HermesWorktreeService implements TaskDelegation {
     return views;
   }
 
-  async retainedTicketExecution(workspaceId: Allocation["source"]["workspaceId"], live: KanbanTask[], activity: ApprovalActivity[]) {
+  async retainedTicketExecution(workspaceId: Allocation["source"]["workspaceId"], live: KanbanTask[],
+    activity: ApprovalActivity[] | (() => Promise<ApprovalActivity[]>), page?: "counts" | { offset: number; limit: number }) {
     const tasks = [...live];
     if (this.store.workspaces.snapshot().selected?.id !== workspaceId) return { tasks, views: new Map<string, object>() };
     const board = this.board.intakeBoard;
     const requireScope = () => { this.store.workspaces.requireSelected(workspaceId); };
-    for (const { nativeId, status } of live) {
+    const visible = (cards: KanbanTask[]) => page === "counts" ? [] :
+      page ? cards.slice(page.offset, page.offset + page.limit) : cards;
+    for (const { nativeId, status } of visible(live)) {
       if (status !== "done" && status !== "triage" && status !== "archived") continue;
       const confirmed = this.store.ticketIntake.confirmedAdoption(board, nativeId, workspaceId);
       if (!confirmed) continue;
@@ -630,10 +633,16 @@ export class HermesWorktreeService implements TaskDelegation {
         seen.add(nativeId);
       } catch { /* An unreadable native board cannot confirm an archived ticket. */ }
     }
-    const active = tasks.some(({ status }) => status === "running");
+    // Keep all card IDs for pagination and forecasts. A standalone run or an off-page card
+    // must not start two native capability probes or load the full approval history.
+    const held = visible(tasks).filter(task => this.store.ticketIntake.confirmedAdoption(board, task.nativeId, workspaceId));
+    if (!held.length) return { tasks, views: new Map<string, object>() };
+    const actions = typeof activity === "function" ? await activity() : activity;
+    requireScope();
+    const active = held.some(({ status }) => status === "running");
     const owner = active ? this.board.triageOwner : undefined;
     const [stop, message] = await Promise.all([owner?.stopCapability?.(), owner?.messageCapability?.()]);
-    return { tasks, views: this.ticketExecution(workspaceId, tasks, activity,
+    return { tasks, views: this.ticketExecution(workspaceId, held, actions,
       { stop: stop?.available === true, message: message?.available === true }) };
   }
 

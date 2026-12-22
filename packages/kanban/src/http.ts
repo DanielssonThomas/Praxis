@@ -169,7 +169,7 @@ export async function kanbanRoutesFromEnv(estimateReader?: () => Promise<Estimat
     const readEstimate = page === "counts" ? undefined : await estimateReader?.();
     await checkBoard(revision);
     const selected = store.workspaces.snapshot().selected?.id;
-    const execution = selected ? await ticketExecution?.(selected, view.tasks) : undefined;
+    const execution = selected ? await ticketExecution?.(selected, view.tasks, page) : undefined;
     await checkBoard(revision);
     const tasks = execution?.tasks ?? view.tasks;
     const from = page && page !== "counts" ? page.offset : 0;
