@@ -6,6 +6,8 @@ This inventory uses [Praxis c6d436d5](https://github.com/DanielssonThomas/Praxis
 
 ### Full local operator
 
+Use the [Windows operator walkthrough](windows-operator.md) for request examples, workspace selection, ticket recovery and verification after a lost response.
+
 For a task that runs tests or commits changes, set `requiresTerminalGit` to `true` in `delegate`. In Manager, select **Require a local terminal and Git**. Omit the option for file-only work. A refusal requires choosing a qualified profile. Changing a requirement changes the reviewed scope and needs a new submission ID after a request has been recorded.
 
 If a review is invalidated before a worker appears, inspect the original Activity decision and the same request in `workers`. A failed check means Praxis could not verify a prerequisite. Confirm the selected checkout and Git reference, prepared-worker support in Kanban, or the named profile as indicated. If a revision or profile changed, review the new value. Never reuse an invalidated approval. Check for an existing native assignment before submitting a fresh request and obtain a new decision.
@@ -80,12 +82,14 @@ The HTTP service grants each operation to eligible principals. Discover availabl
 | Project memory | `scoped:retrieve_memory`, `scoped:record_memory` | Check project permission and evidence. Verify the returned note ID, revision and references. Reread before replacing content. |
 | Skill curation | `scoped:propose_skill`, `scoped:inspect_skill_proposals`, `scoped:list_curated_skills`, `scoped:request_skill_review`, `scoped:decide_skill_proposal`, `scoped:load_curated_skill` | Worker proposes evidence. Curator inspects, requests review and decides an exact revision. Load only a granted published version. Refresh stale proposals and verify publication digest. |
 
-### Remaining client work
+### Client verification records
 
-- [PAX-129](https://thomasdanielsson03.atlassian.net/browse/PAX-129) covers attachment and reconnect. [PAX-131](https://thomasdanielsson03.atlassian.net/browse/PAX-131) and [PAX-134](https://thomasdanielsson03.atlassian.net/browse/PAX-134) cover independent roles, limits and pairing. A shared operator approval cannot establish reviewer independence.
-- [PAX-127](https://thomasdanielsson03.atlassian.net/browse/PAX-127) and [PAX-132](https://thomasdanielsson03.atlassian.net/browse/PAX-132) require real assignments on distinct clients. [PAX-140](https://thomasdanielsson03.atlassian.net/browse/PAX-140) covers question discovery and reviewed answers. [PAX-141](https://thomasdanielsson03.atlassian.net/browse/PAX-141) covers Manager input recovery.
-- [PAX-133](https://thomasdanielsson03.atlassian.net/browse/PAX-133) covers event visibility. Host journals, native tool metadata and terminal text are different evidence. Check for gaps even when the latest call succeeded.
-- [PAX-145](https://thomasdanielsson03.atlassian.net/browse/PAX-145) covers native diagnostics, Setup and host recovery. [PAX-146](https://thomasdanielsson03.atlassian.net/browse/PAX-146) covers desktop locks, pickers, opening linked issues, read observations and presentation. [PAX-147](https://thomasdanielsson03.atlassian.net/browse/PAX-147) covers updates and export. Keep native confirmations with the operator until their reviewed handoff exists.
+See the [Windows verification record](windows-operator.md#windows-verification-record) for the tested builds and limits.
+
+- [PAX-129](https://thomasdanielsson03.atlassian.net/browse/PAX-129) records attachment and reconnect. [PAX-131](https://thomasdanielsson03.atlassian.net/browse/PAX-131) and [PAX-134](https://thomasdanielsson03.atlassian.net/browse/PAX-134) cover independent roles, limits and pairing. A shared operator approval cannot establish reviewer independence.
+- [PAX-127](https://thomasdanielsson03.atlassian.net/browse/PAX-127) and [PAX-132](https://thomasdanielsson03.atlassian.net/browse/PAX-132) record real development assignments from distinct clients. [PAX-140](https://thomasdanielsson03.atlassian.net/browse/PAX-140) covers questions and reviewed answers, [PAX-141](https://thomasdanielsson03.atlassian.net/browse/PAX-141) covers Manager input recovery and [PAX-196](https://thomasdanielsson03.atlassian.net/browse/PAX-196) covers an independently reviewed worker stop.
+- [PAX-133](https://thomasdanielsson03.atlassian.net/browse/PAX-133) records event visibility. Check for gaps even when the most recent call succeeded. Host journals, native tool metadata and terminal output describe different parts of a run.
+- [PAX-145](https://thomasdanielsson03.atlassian.net/browse/PAX-145) covers diagnostics, Setup and host recovery. [PAX-146](https://thomasdanielsson03.atlassian.net/browse/PAX-146) covers desktop locks, pickers, linked issues, observations and presentation. [PAX-147](https://thomasdanielsson03.atlassian.net/browse/PAX-147) covers updates and export. The client can request review. The desktop owner must make the native decision.
 
 ## Diagnosing a host recording failure
 
