@@ -20,7 +20,7 @@ The operator MCP `read` tool accepts `view: "overview"`, `overviewView: "active"
 
 Overview uses the local [operator and Hermes configuration](approvals.md). Add the native `assignment` handle for each session to its grant in the [MCP authority file](mcp/README.md). The local store supplies the registered task and session identities. Credentials stay on the host.
 
-Set `PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID` to the configured manager principal from that same authority file. The most recent unresolved session-targeted activity from that principal highlights only its matching visible pane. The highlight clears when the activity resolves. The Activity panel and Overview read the same persisted event lifecycle.
+Set `PRAXIS_OVERVIEW_MANAGER_PRINCIPAL_ID` to the configured manager principal from that same authority file. The most recent unresolved session-targeted activity from that principal highlights only its matching visible pane. The highlight clears when the activity resolves. If the Manager identity is missing or its grant changes during a read, Overview hides the highlight. Open **Activity** to review pending requests. If Activity itself is unavailable, check **System health** and try again. A missing highlight alone does not mean the queue is empty.
 
 Native output reads resume from the recent event sequence. Hermes can expire an unconsumed buffer. Overview reports unavailable output or an omitted prefix when the native stream cannot supply the full excerpt. An authoritative final receipt supplies available terminal output. Native usage is displayed when the run reports it.
 
