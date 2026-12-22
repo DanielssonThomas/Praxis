@@ -194,12 +194,13 @@ export class OverviewService {
     });
     const worktreeSource = await readOptionalSource(loadWorktrees);
     const worktrees = worktreeSource.entries.flatMap((entry) => {
-      if (targetTask && entry.taskId !== targetTask) return [];
+      if (targetTask && (entry.taskId !== targetTask || entry.snapshot.taskId !== targetTask ||
+          entry.snapshot.sessionId !== entry.sessionId)) return [];
       const task = store.getTask(entry.taskId);
       const session = store.getSession(entry.sessionId);
       if (!task || session?.taskId !== task.id || seen.has(session.id)) return [];
       seen.add(session.id);
-      if (!view && entry.retired) return [];
+      if (!view && !targetTask && entry.retired) return [];
       return [{ kind: "worktree" as const, task, session, ...entry }];
     });
     // Keep all grant keys for cursor revocation, but only inspect the requested task.
