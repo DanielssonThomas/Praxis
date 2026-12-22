@@ -147,6 +147,14 @@ async function run() {
     }
   };
   try {
+    // Set the default only on this new empty run. With no file operands or
+    // recursion, compact never applies the change to a previous run or its parent.
+    owned();
+    spawnSync(join(system,'System32','compact.exe'), ['/U','/Q'], {
+      cwd:run, env, windowsHide:true, stdio:'ignore', timeout:5_000,
+    });
+    // Unsupported volumes keep their default. Identity checks remain mandatory.
+    owned();
     mkdirSync(build); mkdirSync(tmp);
     if (compactNative) {
       const names = Object.values(nativeCargoScratch);

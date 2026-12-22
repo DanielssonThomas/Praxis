@@ -26,6 +26,8 @@ Reinstalls preserve the profile's `SOUL.md` and existing native MCP configuratio
 
 ### Isolated workspace checks
 
+On Windows each check requests uncompressed storage for its new, empty validation directory before creating the isolated source, temporary files and npm cache. If the file system lacks this option, the check continues with the volume default. The parent and previous runs keep their storage settings. Check the recorded tests and exit codes even when setup succeeded.
+
 Before committing, a managed Windows worker can request `capture_checkpoint` on its scoped reporting connector with `{ "sessionId": "<assigned-session>", "check": "workspace" }`. New Windows worker profiles include the tool; an existing profile needs the operator to enable it on its managed connector. A static reporting grant or an old reporter does not acquire capture authority. Do not read the operational database or supply a command, file list, or destination.
 
 Capture compares the **working files**, including new files and deletions, with the approved base. Keep HEAD at that base. Unsupported entries, unapproved changes (including staged paths), and unstable inputs are refused. Only root dependencies and browsers provisioned by the preparation are omitted; they are not check inputs. The host retains the capture ID, exact scope and native run, changed paths and SHA-256 manifest digest. It does not execute changed code.

@@ -212,6 +212,23 @@ test('prepared checks build the exact commit outside source and reject invalid a
   const repo = join(root, 'repo'), managed = join(root, 'praxis'), id = 'a'.repeat(64);
   const source = join(managed, 'worktrees', 'worker_' + id), artifacts = join(managed, 'artifacts');
   mkdirSync(repo); mkdirSync(artifacts, { recursive: true });
+  // Only mark the empty test directory. Query attributes independently of the Windows language.
+  const system32 = join(process.env.SystemRoot ?? 'C:\\Windows','System32');
+  const compressed = paths => {
+    const values = execFileSync(join(system32,'WindowsPowerShell','v1.0','powershell.exe'),
+      ['-NoProfile','-NonInteractive','-Command',
+        '$ErrorActionPreference="Stop"; foreach($p in ($env:PRAXIS_FIXTURE_PATHS | ConvertFrom-Json)) { [int](Get-Item -LiteralPath $p -Force).Attributes }'],
+      {encoding:'utf8', windowsHide:true, env:{...process.env, PRAXIS_FIXTURE_PATHS:JSON.stringify(paths)}})
+      .trim().split(/\r?\n/);
+    assert.equal(values.length,paths.length);
+    return values.map(value => {
+      assert.match(value,/^\d+$/);
+      return (Number(value) & 0x800) !== 0;
+    });
+  };
+  const mark = spawnSync(join(system32,'compact.exe'),['/C','/Q'],{cwd:artifacts,windowsHide:true});
+  const compressionSupported = mark.status === 0 && compressed([artifacts])[0];
+  if (!compressionSupported) t.diagnostic('NTFS compression unavailable for the disposable artifacts folder.');
   const git = (cwd, ...args) => execFileSync('git', ['-c','user.name=Fixture','-c','user.email=test@example.invalid',...args], { cwd, encoding:'utf8' }).trim();
   git(repo,'init','-q');
   const build = `node build.cjs --isolated`;
@@ -242,9 +259,9 @@ test('prepared checks build the exact commit outside source and reject invalid a
   assert.equal(existsSync(join(dirname(result.stdout.trim()),'src')),false,'successful validation should reclaim isolated source');
   assert.equal(existsSync(join(source,'dist')),false); assert.equal(readFileSync(join(source,'unexpected.txt'),'utf8'),'retain');
   const resultPath = result.stdout.trim();
-  const compact = retention(resultPath);
-  assert.deepEqual(compact,{schemaVersion:1,status:'compacted',removed:['npm-cache','tmp','src'],pending:[]});
-  for (const name of compact.removed) assert.equal(existsSync(join(dirname(resultPath),name)),false);
+  const compacted = retention(resultPath);
+  assert.deepEqual(compacted,{schemaVersion:1,status:'compacted',removed:['npm-cache','tmp','src'],pending:[]});
+  for (const name of compacted.removed) assert.equal(existsSync(join(dirname(resultPath),name)),false);
   assert.ok(receipt.checks.every(({log})=>existsSync(log)));
 
   const kept = run(revision,'--keep-scratch');
@@ -405,6 +422,11 @@ test('prepared checks build the exact commit outside source and reject invalid a
   // Git can represent symlinks even when the host cannot create one.
   git(source,'update-index','--add','--cacheinfo',`120000,${git(source,'rev-parse','HEAD:build.cjs')},unsafe`);
   git(source,'commit','-qm','unsupported entry'); assert.notEqual(run(git(source,'rev-parse','HEAD')).status,0);
+  if (compressionSupported) {
+    const [parent,src,tmp,cache] = compressed([artifacts,...['src','tmp','npm-cache'].map(name => join(dirname(keptPath),name))]);
+    assert.equal(parent,true,'fixture artifacts parent remains compressed');
+    assert.deepEqual([src,tmp,cache],[false,false,false],'fresh scratch must not inherit compression');
+  }
 });
 
 
