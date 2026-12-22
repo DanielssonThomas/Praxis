@@ -6115,7 +6115,17 @@ test("native done needs exact owner settlement and preserves dirty approved work
   assert.ok(f.store.workerWorktrees.findRequest(requestId).record.result, "retirement preserves the delivered result");
   f.board.observed.workerSettled = false;
   assert.ok(await sessionIsActive(), "an unconfirmed owner keeps the attempt visible");
+  const [unconfirmed] = await f.runtime.list();
+  assert.equal(unconfirmed.snapshot.status, "unknown");
+  assert.equal(unconfirmed.overview.view, "attention");
+  assert.equal(unconfirmed.worktree.verification.status, "complete");
+  assert.match(unconfirmed.snapshot.output.reason, /cannot confirm worker exit.*check this run again.*do not repeat the job/i);
   f.board.observed.workerSettled = true;
+  const [confirmed] = await f.runtime.list();
+  assert.equal(confirmed.sessionId, unconfirmed.sessionId);
+  assert.equal(confirmed.worktree.verification.runId, "11");
+  assert.equal(confirmed.snapshot.status, "completed");
+  assert.equal(confirmed.overview.view, "history");
   saveResult(settled.result);
   // An existing pre-launch receipt has no cleanup field: the browser prerequisite
   // was rejected before a capacity lease or native owner could be created.

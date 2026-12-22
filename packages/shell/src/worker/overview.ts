@@ -28,7 +28,8 @@ export function preparedView(record: Allocation, live: NativeEvidence,
   if (live.outcome === "failed") return attention("The worker attempt failed. Review its evidence before retrying.");
   if (live.status === "review" || record.result?.status === "review_required") return attention("The result requires review.");
   if (live.status === "done" || live.status === "archived") {
-    return attention(live.workerSettled ? "The result is awaiting verification." : "Worker exit is awaiting confirmation.");
+    return attention(live.workerSettled ? "The result is awaiting verification."
+      : "Hermes closed the card. The worker may still be running.");
   }
   return attention("The worker state could not be verified. Refresh this attempt.");
 }
