@@ -318,6 +318,35 @@ test("Overview keeps the confirmed outcome beside earlier questions without offe
   }
 });
 
+test("Overview keeps a released attempt beside an earlier question without a live checkout", async t => {
+  const f = fixture(t), row = f.add(1, undefined, true);
+  const lifecycle = f.store.workerWorktrees;
+  const entry = lifecycle.findRequest(row.attempt.requestId);
+  const archived = { ...entry.record.native, status: "archived" };
+  const removed = lifecycle.advance(entry, { retention: "removed", native: archived });
+  assert.equal(lifecycle.workload(removed.record), "history");
+  row.attempt.live = undefined;
+  row.overview = preparedView(removed.record, undefined, { retired: true, stopped: false, stopPending: false });
+  askOnAttempt(f, row, "event_released_question");
+  f.reopen();
+  const read = async () => {
+    const attention = await f.view.list(1, "attention");
+    assert.deepEqual(attention.counts, { active: 0, attention: 1, history: 0 });
+    assert.equal(attention.panes[0].preference, undefined);
+    return attention.panes[0].reason;
+  };
+  assert.match(await read(), /archived.*released.*unanswered.*Manager.*cannot receive replies/i);
+  // A contradictory live observation or a stale history row must never inherit the release.
+  row.attempt.live = { ...archived, activeRunId: "12", workerSettled: false };
+  assert.doesNotMatch(await read(), /released|cannot receive/i);
+  row.attempt.live = undefined;
+  const current = f.store.workerWorktrees.findRequest(row.attempt.requestId);
+  const differentRun = f.store.workerWorktrees.advance(current, { native: { ...archived, runId: "12" } });
+  assert.doesNotMatch(await read(), /released|cannot receive/i);
+  assert.ok(f.store.workerWorktrees.advance(differentRun, { retention: "review", native: archived }));
+  assert.doesNotMatch(await read(), /released|cannot receive/i);
+});
+
 test("Overview keeps a reply unconfirmed until the exact worker acknowledgement", async t => {
   const f = fixture(t), row = f.add(1, undefined, true);
   const questionId = "event_earlier_question", requestId = "event_proposed_answer";

@@ -76,7 +76,10 @@ export function inspectAttempt(store: OperationalStore, workspaceId: AttemptPref
       const reason = reply
         ? "Receipt of the reply is unconfirmed. Review the question in Manager."
         : "Review the unanswered worker question in Manager.";
-      return { ...pending(reason), earlierQuestion: Boolean(settled) };
+      // Removed checkouts have no live reader. Only the lifecycle owner can confirm their release.
+      const released = !live && record.retention === "removed" && lifecycle.workload(record) === "history" &&
+        (!result || result.runId === native?.runId);
+      return { ...pending(reason), earlierQuestion: Boolean(settled || released) };
     }
   }
   if (!interrupted && !failed && !verified) return;
