@@ -14,6 +14,8 @@ Through operator MCP, read the pane's `preference` object and send it as the inp
 
 Counts reflect the selected workspace before pagination. A source warning means the results are incomplete. Choose **Refresh** to check again. Changing views has no effect on dispatch, retention or cleanup.
 
+Each page is a live read. If counts change or a session appears twice, refresh and check the pages again before reporting totals. Match sessions by ID. On Windows, an earlier worker can appear in **Needs attention** while Praxis verifies whether its process ID was reused. If the check is inconclusive, leave the process alone and review the original session in Activity.
+
 Each pane shows a session name or task title, observed status and the latest available output. When two names on the page match, look for **Session ending in** below the title. The same ending identifies the Expand and Collapse buttons to screen readers. Match it to the full session ID in the expanded details before taking action. Expanding another pane closes the previous one.
 
 The operator MCP `read` tool accepts `view: "overview"`, `overviewView: "active"`, `"attention"` or `"history"`, and a positive `page`. Omitting `overviewView` preserves the original workload projection used by `follow`.
