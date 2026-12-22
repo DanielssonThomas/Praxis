@@ -3208,6 +3208,35 @@ async function approveFixtureRequest(f, requestId) {
   return f.approvals.decide({ requestId, approvalId: review.approval.id, decision: "approve" });
 }
 
+test("headless accounting retains a missing measurement through partial observations and delay", async t => {
+  const f = await fixture(t);
+  const { workspaceId, board, store, runtime } = f;
+  await f.request({ kind: "select_profile", workspaceId, profile: f.profile.name });
+  const { body: { created: { requestId } } } = await f.request(f.payload);
+  assert.equal((await approveFixtureRequest(f, requestId)).state, "resolved");
+  const { record } = store.workerWorktrees.findRequest(requestId);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const reads = [];
+  board.workerUsage = (_scope, run) => { reads.push(run.runId); };
+  // Present one interval at a time to model a sparse scan. No real timer or native database.
+  const scan = i => {
+    const runId = String(i);
+    board.observed = { board: "fixture", taskId: record.native.taskId, runId, status: "archived",
+      workerSettled: true, release: true, attempts: [{ runId, startedAt: new Date(i * 5000).toISOString(),
+        endedAt: new Date(i * 5000 + 3000).toISOString() }] };
+    return runtime.collectCompletionActuals();
+  };
+  for (let i = 1; i <= 1025; ++i) await scan(i);
+  assert.equal(reads.length, 1025);
+  await scan(1);
+  assert.equal(reads.length, 1025, "a large history cannot end a delay early");
+  now += 60_000;
+  await scan(1);
+  assert.equal(reads.length, 1026);
+  assert.equal(reads.at(-1), "1");
+});
+
 test("headless accounting yields within a long retry history and defers missing counters", async t => {
   const f = await fixture(t);
   const { workspaceId, board, store, runtime } = f;

@@ -234,6 +234,8 @@ export class HermesWorktreeService implements TaskDelegation {
     const candidates = this.lifecycle.list().filter(({ record }) => record.native && record.board === this.board.worktreeBoard);
     const batchSize = 8;
     const pending: PendingMeasurement[] = [];
+    const missed = new Set<string>();
+    const retryBefore = Date.now() - 60_000;
     let remaining = batchSize;
     for (let offset = 0; offset < candidates.length; offset += batchSize) {
       if (offset > 0) await yieldToHost();
@@ -267,7 +269,8 @@ export class HermesWorktreeService implements TaskDelegation {
             if (usage?.metering === "reported" && usage.sessionId === record.sessionId) attempt.usage = usage;
             if (!usage) {
               const last = this.lastMeterCheck.get(id) ?? 0;
-              if ((!last || Date.now() - last >= 60_000) && (!next || last <= next.last))
+              if (last) missed.add(id);
+              if ((!last || last <= retryBefore) && (!next || last <= next.last))
                 next = { item, id, attempt: { ...attempt, endedAt }, last };
             }
           }
@@ -275,6 +278,11 @@ export class HermesWorktreeService implements TaskDelegation {
         }
         if (next) pending.push(next);
       }
+    }
+    // Keep retry order for unresolved attempts plus one minute of recent misses.
+    // Evicting by count makes an old miss appear new and can starve the next card.
+    for (const [id, last] of this.lastMeterCheck) {
+      if (last <= retryBefore && !missed.has(id)) this.lastMeterCheck.delete(id);
     }
     // Probe at most one interval per card. Give new measurements priority over delayed
     // sessions, then rotate through older misses without rescanning a card per retry.
@@ -295,7 +303,6 @@ export class HermesWorktreeService implements TaskDelegation {
       this.lastMeterCheck.delete(id);
       if (!counts) {
         this.lastMeterCheck.set(id, Date.now());
-        if (this.lastMeterCheck.size > 1024) this.lastMeterCheck.delete(this.lastMeterCheck.keys().next().value!);
         continue;
       }
       const usage = usageSchema.parse({ schemaVersion: 1, id, sessionId: record.sessionId, metering: "reported", ...counts });
