@@ -275,6 +275,44 @@ test('wrong workspace or unknown routes cannot submit a decision', async t => {
   assert.deepEqual(paths, ['workspaces']);
 });
 
+test('Jira mirror sends one boolean per explicit setting and leaves other operator inputs intact', async t => {
+  const writes = [];
+  const call = await connect(t, operator(1234, 'test-operator', async (url, { method, body }) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/workspaces') return Response.json({ selected: { id: 'w' } });
+    writes.push([path, method, JSON.parse(body)]);
+    return Response.json({ saved: true });
+  }));
+  const operation = 'provider-investigation/jira/mirror';
+  for (const enabled of [false, true]) {
+    const result = await call('operate', { operation, workspaceId: 'w', input: { enabled } });
+    assert.ok(!result.isError);
+  }
+  await call('operate', { operation: 'settings/theme', workspaceId: 'w', input: { theme: 'light' } });
+  assert.deepEqual(writes, [
+    ['/api/' + operation, 'POST', false], ['/api/' + operation, 'POST', true],
+    ['/api/settings', 'PATCH', { theme: 'light' }],
+  ]);
+});
+
+test('Jira mirror refuses ambiguous settings and stale workspace selection before sending a write', async t => {
+  const writes = [];
+  const call = await connect(t, async (path, body) => {
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    writes.push(body);
+    return {};
+  });
+  const send = (input, workspaceId = 'w') => call('operate', { operation: 'provider-investigation/jira/mirror', workspaceId, input });
+  for (const input of [{}, { enabled: null }, { enabled: 'false' }, { enabled: 1 }, { enabled: false, extra: true }]) {
+    const result = await send(input);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /enabled.*true.*false/i);
+  }
+  assert.equal((await send({ enabled: true }, 'other')).isError, true);
+  assert.equal((await send({ enabled: true, workspaceId: 'other' })).isError, true);
+  assert.deepEqual(writes, []);
+});
+
 test('ordinary Manager turn rejects redundant nested workspace with correction guidance', async t => {
   const turns = [];
   const call = await connect(t, async (path, body) => {
