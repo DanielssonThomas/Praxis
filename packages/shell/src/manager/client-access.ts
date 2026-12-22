@@ -7,7 +7,7 @@ import type { ApprovalActivity } from "@praxis/approvals";
 import { readOperatorJson } from "@praxis/approvals/http";
 import { approvalIdSchema, eventIdSchema, workspaceIdSchema } from "@praxis/contracts";
 import type { EventId, WorkspaceId } from "@praxis/contracts";
-import { attemptDetail, preparationFailureReason, reportedWorkerReview } from "@praxis/mcp";
+import { attemptDetail, preparationFailureReason, reportedWorkerReview, reportedWorkerTests } from "@praxis/mcp";
 import { workerDispatchScope } from "@praxis/state";
 import type { ManagedDelegation, McpClient, McpPermission, OperationalStore } from "@praxis/state";
 import type { DelegationDependencies } from "./models/delegation.model.js";
@@ -238,8 +238,9 @@ async function follow(store: OperationalStore, managed: ManagedDelegation, deps:
   const live = record.dispatch === "settled" && native?.runId && ["done", "archived"].includes(stage)
     ? deps.reportingBoard?.observePreparedWorktrees([workerDispatchScope(record)]).get(record.id) : undefined;
   const reviewVerdict = reportedWorkerReview(store, record, live);
+  const testOutcome = reportedWorkerTests(store, record, live);
   verify();
-  return { ...receipt, stage, runId: native?.runId, nativeId: native?.taskId, preparation: record.preparation, reviewVerdict,
+  return { ...receipt, stage, runId: native?.runId, nativeId: native?.taskId, preparation: record.preparation, reviewVerdict, testOutcome,
     ...(reason && { reason: safeText(reason) }),
     ...(settled && { result: { status: settled.status, detail: safeText(settled.detail),
       changedPaths: settled.changedPaths?.slice(0, 100).map(safeText), sourceIdentity: settled.sourceIdentity,
@@ -249,6 +250,10 @@ async function follow(store: OperationalStore, managed: ManagedDelegation, deps:
       stop === "confirmed" ? "Stop confirmed. Review checkout retention and any changes before continuing." :
       stop === "pending" ? "Follow the stop review for the decision and exit confirmation. Do not repeat the stop." :
       stage === "blocked" || stage === "triage" ? "Review the exact worker question or failure in Manager." :
+      testOutcome.availability === "reported" && testOutcome.status === "fail"
+        ? "Review the failed worker tests before integrating. Check the review verdict and application verification separately." :
+      testOutcome.availability === "reported" && testOutcome.status === "incomplete"
+        ? "Worker tests are incomplete. Check the remaining tests and review feedback before integrating." :
       reviewVerdict.availability === "reported" && reviewVerdict.verdict === "request_changes"
         ? "The worker requested changes. Resolve the review findings and check verification separately." :
       settled?.status === "complete" ? "Review the verified changes before integrating." :

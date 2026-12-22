@@ -1,4 +1,4 @@
-import type { ApprovalId, EventId, SessionId, TaskId, WorkspaceId } from "@praxis/contracts";
+import type { ApprovalId, EventId, SessionId, TaskId, WorkspaceId, WorkerTestOutcome } from "@praxis/contracts";
 import type { NativeWorktreeObservation } from "@praxis/hermes-runtime";
 import type { OperationalStore, WorkerWorktreeRecord } from "@praxis/state";
 
@@ -29,6 +29,8 @@ export type WorkspaceWorkerAction = Pick<Worktree, "preparation" | "dispatch"> &
   projectPreparation: { status: "unknown" } | (Pick<Project, "mode" | "status"> & {
     preAssignmentApplication?: NonNullable<Project["application"]>["status"];
   });
+  testOutcome: { availability: "unavailable" } |
+    ({ availability: "reported"; runId: string } & WorkerTestOutcome);
   verification?: NonNullable<Worktree["result"]>["status"];
   reviewVerdict: { availability: "unavailable" } |
     { availability: "reported"; runId: string; verdict: "approve" | "request_changes" };

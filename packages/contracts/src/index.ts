@@ -220,6 +220,17 @@ export type ActionLifecycle = z.infer<typeof actionLifecycleSchema>;
 
 export const workerReportPhaseSchema = z.enum(["progress", "result", "blocked", "question"]);
 export const workerReviewVerdictSchema = z.enum(["approve", "request_changes"]);
+const testCount = z.int().min(0).max(1_000_000);
+export const workerTestOutcomeSchema = z.strictObject({
+  status: z.enum(["pass", "fail", "incomplete"]),
+  counts: z.strictObject({ passed: testCount, failed: testCount, cancelled: testCount, skipped: testCount }).optional(),
+}).refine(({ status, counts }) => {
+  if (!counts) return true;
+  if (status === "fail") return counts.failed > 0;
+  if (counts.failed) return false;
+  return status === "incomplete" || (counts.passed > 0 && !counts.cancelled);
+}, "The worker test status must agree with the reported counts.");
+export type WorkerTestOutcome = z.infer<typeof workerTestOutcomeSchema>;
 export const workerReportMessageSchema = nonblankText.max(8_192);
 const githubWorkReference = z.strictObject({
   provider: z.literal("github"),
@@ -297,6 +308,7 @@ const eventDetailsSchema = z.discriminatedUnion("type", [
     message: workerReportMessageSchema,
     questionScope: workerQuestionScopeSchema.optional(),
     reviewVerdict: workerReviewVerdictSchema.optional(),
+    testOutcome: workerTestOutcomeSchema.optional(),
     reviewScope: workerQuestionScopeSchema.optional(),
     acknowledgesReply: eventIdSchema.optional(),
     acknowledgementScope: workerQuestionScopeSchema.optional(),
@@ -363,9 +375,9 @@ export const eventSchema = z.strictObject({
   if (details?.type === "worker_report" && (subject.kind !== "session" || !workerReportKind.safeParse(kind).success)) {
     context.addIssue({ code: "custom", path: ["details"], message: "Worker report details require a worker event and a session subject" });
   }
-  if (details?.type === "worker_report" && (details.reviewScope || details.reviewVerdict) &&
-      (kind !== "worker.result" || !details.reviewScope || !details.reviewVerdict)) {
-    context.addIssue({ code: "custom", path: ["details"], message: "A review requires a result with a verdict and an exact run scope." });
+  if (details?.type === "worker_report" && (details.reviewScope || details.reviewVerdict || details.testOutcome) &&
+      (kind !== "worker.result" || !details.reviewScope || !(details.reviewVerdict || details.testOutcome))) {
+    context.addIssue({ code: "custom", path: ["details"], message: "Worker checks and reviews require a result with an exact run scope." });
   }
   if (details?.type === "worker_report" &&
       ((details.questionScope && kind !== "worker.question") || (details.acknowledgesReply && kind !== "worker.progress") ||
