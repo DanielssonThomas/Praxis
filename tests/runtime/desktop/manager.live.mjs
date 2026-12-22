@@ -12,7 +12,7 @@ import { startNamedHermesFixture } from "../hermes/named-fixture.mjs";
 
 const longTail = "Bounded output from an earlier native worker.";
 const workerText = "The independent native worker is still running.";
-const pagedWorkerText = "The eleventh worker completed on the second Overview page.";
+const pagedWorkerText = "The twenty-first worker completed on the third Overview page.";
 const reply = "The named manager identified the scoped task.";
 const firstPrompt = "Show the scoped work.";
 const secondPrompt = "Respect the saved presentation preference.";
@@ -52,8 +52,8 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   const workers = [
     task("desktop_worker", "Desktop fixture worker"),
     task("desktop_completed", "Completed fixture worker"),
-    ...Array.from({ length: 9 }, (_, index) => task("desktop_filler_" + index, "Registered paging fixture " + index)),
-    task("desktop_page_two", "Second-page fixture worker"),
+    ...Array.from({ length: 19 }, (_, index) => task("desktop_filler_" + index, "Registered paging fixture " + index)),
+    task("desktop_page_three", "Third-page fixture worker"),
   ].map((task) => ({
     task,
     session: { schemaVersion: 1, taskId: task.id, id: task.id.replace("task_", "session_") },
@@ -103,7 +103,7 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
     return status === "completed";
   }, "Completed worker never settled.");
   const last = await runtime.createAssignment(pagedWorker.session, pagedWorker.task.title);
-  await until(async () => (await runtime.inspectAssignment(last)).status === "completed", "Second-page worker never settled.");
+  await until(async () => (await runtime.inspectAssignment(last)).status === "completed", "Third-page worker never settled.");
   const active = await runtime.createAssignment(workers[0].session, workers[0].task.title);
   // Native history contains only settled assignments. Unbacked bindings require attention.
   const fillers = [];
@@ -200,7 +200,7 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
   const live = `.session-pane[data-session-id="${workers[0].session.id}"]`;
   await (await desktop.element(`${live} button[aria-expanded]`)).click();
   const history = 'nav[aria-label="Session views"] button:last-child';
-  await desktop.waitForText(history, /History\s*11/);
+  await desktop.waitForText(history, /History\s*21/);
   await (await desktop.element(history)).click();
   await eventually(() => containing(".session-pane", longTail), "Bounded completed worker output was not displayed.");
   await eventually(() => containing(".session-pane", "Earlier output omitted."), "The replay window did not expose truncation.");
@@ -230,30 +230,40 @@ test("packaged Manager reconnects real named Hermes output and Overview restores
     await desktop.execute("document.querySelector(arguments[0]).focus();", selector);
     await (await desktop.element(selector)).type(enter);
   };
-  await desktop.waitForText(position, "Page 1 of 2");
+  await desktop.waitForText(position, "Page 1 of 3");
   assert.deepEqual(await displayedSessions(), workers.slice(1, 11).map(({ session }) => session.id));
   assert.equal(await disabled(previous), true);
   await desktop.resize(360, 620);
   await eventually(() => desktop.execute("return innerWidth >= 360 && innerWidth <= 390;"), "Overview did not reflow to a narrow window.");
-  await keyboardStep(next);
-  await desktop.waitForText(position, "Page 2 of 2");
-  await eventually(() => containing(".session-pane", pagedWorkerText), "Second-page native output was not displayed.");
+  const jump = pager + " #overview-page";
+  await (await desktop.element(jump)).type("3" + enter);
+  await desktop.waitForText(position, "Page 3 of 3");
+  assert.equal(await desktop.execute("return document.activeElement.matches(arguments[0]);", jump), true);
+  await eventually(() => containing(".session-pane", pagedWorkerText), "Third-page native output was not displayed.");
   assert.deepEqual(await displayedSessions(), [pagedWorker.session.id]);
   assert.equal(await disabled(next), true);
-  assert.equal(await desktop.execute("return document.activeElement.matches(arguments[0]);", next), true);
   assert.equal(await desktop.execute(
     "const main = document.querySelector('main'); return main.scrollWidth <= main.clientWidth;",
   ), true);
   assert.equal(await desktop.execute('return document.querySelectorAll(".session-pane button[aria-expanded=true]").length'), 0);
   const viewport = await desktop.execute("return [innerWidth, innerHeight];");
-  if (evidence) await desktop.screenshot(join(evidence, "overview-page-two-webkit.png"));
+  if (evidence) await desktop.screenshot(join(evidence, "overview-jump-webkit.png"));
   await keyboardStep(previous);
-  await desktop.waitForText(position, "Page 1 of 2");
+  await desktop.waitForText(position, "Page 2 of 3");
+  assert.deepEqual(await displayedSessions(), workers.slice(11, 21).map(({ session }) => session.id));
+  assert.equal(await desktop.execute("return document.activeElement.matches(arguments[0]);", previous), true);
+  if (evidence) await desktop.screenshot(join(evidence, "overview-page-two-webkit.png"));
+  await keyboardStep(next);
+  await desktop.waitForText(position, "Page 3 of 3");
+  assert.equal(await disabled(next), true);
+  assert.equal(await desktop.execute("return document.activeElement.matches(arguments[0]);", next), true);
+  await (await desktop.element(jump)).type("1" + enter);
+  await desktop.waitForText(position, "Page 1 of 3");
   assert.deepEqual(await displayedSessions(), workers.slice(1, 11).map(({ session }) => session.id));
   assert.equal(await disabled(previous), true);
-  assert.equal(await desktop.execute("return document.activeElement.matches(arguments[0]);", previous), true);
+  assert.equal(await desktop.execute("return document.activeElement.matches(arguments[0]);", jump), true);
   await desktop.resize(1120, 760);
-  t.diagnostic(`Native Overview reached worker 11 and returned with focus at ${viewport.join(" × ")} in WebKit (${desktop.capabilities.browserVersion}).`);
+  t.diagnostic(`Native Overview jumped directly to worker 21 and returned with focus at ${viewport.join(" × ")} in WebKit (${desktop.capabilities.browserVersion}).`);
 
   await command("/m");
   await desktop.element("#manager-context-toggle");

@@ -2,7 +2,18 @@
   @let copy = info[request.action];
   <aside aria-label="Desktop request" [attr.aria-busy]="review.busy()">
     <div>
-      <span class="context">MCP request · {{ request.actor === "operator" ? "Local operator" : request.actor }} · {{ request.submissionId.slice(0, 8) }}</span>
+      <span class="context">
+        @if (request.actor === "operator") {
+          MCP request · Local operator · {{ request.submissionId.slice(0, 8) }}
+        } @else {
+          @if (request.requester; as client) {
+            Paired client “{{ client.name }}” · ID {{ client.reference }}
+          } @else {
+            Paired client · ID {{ request.actor }}
+          }
+          · Request {{ request.submissionId.slice(0, 8) }}
+        }
+      </span>
       <strong>{{ copy[0] }}</strong>
       @if (inspection(); as current) {
         @if (current.target; as target) {
@@ -36,10 +47,22 @@
     </div>
   </aside>
 }
-@if (review.message(); as notice) {
+@if (review.message() || review.previous()) {
   <div class="notice">
-    <span role="status">{{ notice }}</span>
+    <span role="status" aria-atomic="true">
+      @if (review.previous(); as previous) {
+        <strong>{{ info[previous.action][0] }} · {{ previous.submissionId.slice(0, 8) }}</strong>
+      }
+      {{ review.message() || "Waiting for the desktop result…" }}
+    </span>
     <button type="button" (click)="review.refresh(true)">{{ review.queueOffline() ? "Retry request check" : "Refresh" }}</button>
-    <button type="button" (click)="review.dismiss()">Dismiss</button>
+    @if (showHealth()) {
+      <button type="button" [disabled]="disabled() || review.busy()" (click)="openHealth()">Open System health</button>
+    }
+    @if (review.previous() && review.pending().length) {
+      <button type="button" [disabled]="review.busy() || disabled()" (click)="$event.detail < 2 && review.reviewNext()">Review next request</button>
+    } @else {
+      <button type="button" [disabled]="review.busy()" (click)="review.dismiss()">Dismiss</button>
+    }
   </div>
 }

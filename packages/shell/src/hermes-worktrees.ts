@@ -43,7 +43,7 @@ import { readOwnedPreview } from "./worker-application/preview.js";
 import { readAuthoritativeDailyPlan, requireDailyPlanBinding, requireDailyPlanScope } from "./daily-plan/dispatch.js";
 import type { DailyDispatchDraft } from "./daily-plan/models/dispatch.model.js";
 import {
-  collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, qualifyWorkerMerge,
+  collaborationWorkerChanges, inspectWorktreeRetention, prepareWorkerWorktree, qualifyWorkerMerge, WorkerCheckoutError,
   resolveWorkerBase, UntrackedWorkerFilesError, verifyWorkerPreparation, workerApplicationGitState, workerApplicationSource, workerChangedPaths, workerRootFor,
 } from "./worker/worktree-git.js";
 import type {
@@ -326,15 +326,16 @@ export class HermesWorktreeService implements TaskDelegation {
       const managed = this.managed(request);
       if (!managed || this.store.workspaces.snapshot().selected?.id !== managed.workspaceId) return;
       const record = this.lifecycle.findRequest(request.requestId)?.record;
+      const verifiedFailure = record && verifiedPreDispatchFailure(this.store, managed.workspaceId, this.board.worktreeBoard, record);
       const detail = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId &&
-        record.sessionId === managed.sessionId ? attemptDetail(record) : undefined;
+        record.sessionId === managed.sessionId && (record.admissionFailure !== "checkout" || verifiedFailure)
+        ? attemptDetail(record) : undefined;
       const scope = {
         workspace: managed.workspaceId, repository: managed.repositoryId, checkout: managed.checkoutId,
         base: managed.base, revision: managed.revision, profile: managed.profile.name,
         provider: managed.profile.provider, model: managed.profile.model, ownedPaths: managed.ownedPaths,
         ...(detail && { attemptDetail: detail }),
-        ...(detail && record && verifiedPreDispatchFailure(this.store, managed.workspaceId, this.board.worktreeBoard, record)
-          && { workerNotSubmitted: true as const }),
+        ...(detail && verifiedFailure && { workerNotSubmitted: true as const }),
       };
       const held = managed.heldCard;
       const nativeId = record?.board === this.board.worktreeBoard && record.taskId === managed.taskId
@@ -622,7 +623,8 @@ export class HermesWorktreeService implements TaskDelegation {
       { stop: stop?.available === true, message: message?.available === true }) };
   }
 
-  async operatorQuestions(input: import("./worker/questions.js").OperatorQuestions, verify: () => void) {
+  async operatorQuestions(input: import("./worker/questions.js").OperatorQuestions, verify: () => void,
+    paired?: import("./worker/models/review-scope.model.js").PairedReviewSubmission) {
     verify();
     if (input.kind === "questions") return this.questions.operatorPage(input);
     const lookup = () => {
@@ -635,9 +637,31 @@ export class HermesWorktreeService implements TaskDelegation {
     };
     const record = lookup();
     if (!record) return;
-    const review = await this.messages.request(record, input.submissionId, input.runId, input.message, lookup, undefined, input.questionId);
+    const review = await this.messages.request(record, input.submissionId, input.runId, input.message, lookup, undefined, input.questionId, paired);
     return { status: "review_requested" as const, requestId: review.requestId,
       nextAction: "Inspect this request in Activity. Review the exact question, answer and active run before deciding." };
+  }
+
+  async requestPairedStop(input: Pick<ManagedDelegation, "workspaceId" | "requestId"> & { runId: string; submissionId: string },
+    paired: import("./worker/models/review-scope.model.js").PairedReviewSubmission) {
+    const lookup = () => {
+      if (this.store.workspaces.snapshot().selected?.id !== input.workspaceId || paired.client.delegationId !== input.requestId) return;
+      const managed = this.store.managerDelegations.request(input.requestId);
+      const record = this.lifecycle.findRequest(input.requestId)?.record;
+      const card = record?.native?.taskId;
+      if (!managed || !record || !card || record.dispatch !== "queued" || record.requestId !== input.requestId ||
+          managed.workspaceId !== input.workspaceId || record.source.workspaceId !== input.workspaceId ||
+          managed.sessionId !== record.sessionId || managed.taskId !== record.taskId ||
+          managed.repositoryId !== record.source.repositoryId || managed.checkoutId !== record.source.checkoutId ||
+          record.board !== this.board.worktreeBoard || this.store.sessionControl(record.sessionId)) return;
+      if (!record.adoption && !managed.heldCard) return record;
+      if (record.adoption?.card !== card || managed.heldCard?.card !== card || managed.heldCard.board !== this.board.intakeBoard) return;
+      const adoption = this.store.ticketIntake.confirmedAdoption(this.board.intakeBoard, card, input.workspaceId);
+      if (adoption?.intakeKey === record.adoption.intakeKey) return record;
+    };
+    const record = lookup();
+    if (!record) return;
+    return this.stops.request(record, input.submissionId, input.runId, lookup, undefined, paired);
   }
 
   readonly requestPreparedWorkerReview: RequestPreparedWorkerReview = async (input, manager, authorize) => {
@@ -1079,8 +1103,8 @@ export class HermesWorktreeService implements TaskDelegation {
   async execute(request: Request, expected: string, authorize?: () => void): Promise<RuntimeSessionSnapshot> {
     authorize?.();
     if (request.action.kind === "task.resume") return this.resumes.execute(request, expected);
-    if (request.action.kind === "task.stop") return this.stops.execute(request, expected);
-    if (request.action.kind === "task.message") return this.messages.execute(request, expected);
+    if (request.action.kind === "task.stop") return this.stops.execute(request, expected, authorize);
+    if (request.action.kind === "task.message") return this.messages.execute(request, expected, authorize);
     if (request.action.kind === "task.archive") {
       const current = this.archiveBinding(request);
       if (!current || current.archive.scopeDigest !== expected) throw invalidated();
@@ -1329,6 +1353,7 @@ export class HermesWorktreeService implements TaskDelegation {
       this.lifecycle.releaseReporting(record.requestId);
       const projectReadiness = state.record.projectReadiness;
       const stopped = this.lifecycle.advance(state, { preparation: "interrupted", retention: "unverified",
+        ...(error instanceof WorkerCheckoutError && { admissionFailure: "checkout" as const }),
         ...(error instanceof ReportingAdmissionError && { admissionFailure: "reporting" as const }),
         ...(error instanceof ScopeChanged && { admissionFailure: "scope" as const }),
         ...(error instanceof ApprovalError && error.code === "expired" && { admissionFailure: "expired" as const }),
@@ -1502,7 +1527,14 @@ export class HermesWorktreeService implements TaskDelegation {
       ...collaborations.plans(workspaceId, preferredPlan).flatMap(({ id }) =>
         collaborations.attempts(id).map(({ requestId }) => requestId)),
     ]);
+    let index = 0;
     for (const requestId of requests) {
+      if (index && index % 8 === 0) {
+        await yieldToHost();
+        await this.grants();
+        if (this.closing) throw new Error("The worker history is closing.");
+      }
+      index++;
       requireScope();
       const current = this.lifecycle.findRequest(requestId);
       const request = delegationRequest(this.store, requestId);
@@ -1701,9 +1733,18 @@ export class HermesWorktreeService implements TaskDelegation {
   }
 
   private async observe() {
-    const grants = await this.grants();
+    let grants = await this.grants();
     const rows = [];
-    for (const initial of this.lifecycle.list()) {
+    // The board uses synchronous SQLite reads, even behind its async API.
+    // Yield between groups and re-read any later allocation before acting.
+    for (const [index, snapshot] of this.lifecycle.list().entries()) {
+      if (index && index % 8 === 0) {
+        await yieldToHost();
+        grants = await this.grants();
+        if (this.closing) throw new Error("The worker history is closing.");
+      }
+      const initial = index < 8 ? snapshot : this.lifecycle.find(snapshot.record.id);
+      if (!initial || initial.record.requestId !== snapshot.record.requestId) continue;
       const prior = initial.record;
       const request = this.store.getEvent(prior.requestId);
       if (request?.details?.type !== "action_request") continue;
@@ -1740,7 +1781,10 @@ export class HermesWorktreeService implements TaskDelegation {
       const stopped = nativeReceipt?.runId && nativeReceipt.workerSettled && this.stops.confirmedStop(record, nativeReceipt.runId);
       const stopPending = Boolean(record.adoption && nativeReceipt?.activeRunId &&
         !this.stops.runForReview(record, nativeReceipt.activeRunId));
-      const overview = preparedView(record, nativeReceipt, { retired, stopped: Boolean(stopped), stopPending });
+      const overview = record.admissionFailure === "checkout" &&
+        !verifiedPreDispatchFailure(this.store, record.source.workspaceId, this.board.worktreeBoard, record)
+        ? { view: "attention" as const, reason: "Checkout ownership is unverified. Reconnect and inspect the original approval." }
+        : preparedView(record, nativeReceipt, { retired, stopped: Boolean(stopped), stopPending });
       rows.push({ taskId: record.taskId, sessionId: record.sessionId, snapshot: overviewSnapshot(record, nativeReceipt), retired,
         overview, managedWorkspace: managed ? prior.source.workspaceId : undefined,
         ...(managed && { attempt: attemptObservation(record.requestId, nativeReceipt) }), worktree: {

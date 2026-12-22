@@ -91,7 +91,28 @@ function questionEntry(access, names) {
   return { description: "The question owner is unavailable. Check Activity and reconnect the Manager before trying again." };
 }
 
-export async function readManagedWorkerCatalog({ endpoint, credential, observe, workspaceId }) {
+export async function refreshGatewayCatalog({ activation, build, observe, verify }) {
+  try {
+    if (!activation.catalogPending(build)) return "current";
+    const original = currentOwner(await observe());
+    if (!original || original.build !== build) return "unverified";
+    await activation.refreshCatalog(build, async () => {
+      if (!await verify()) return false;
+      const owner = currentOwner(await observe());
+      return owner?.build === original.build && owner.instance === original.instance && owner.pid === original.pid;
+    });
+    if (!activation.catalogPending(build)) return "current";
+  } catch { /* Leave an interrupted handoff for the next verified startup. */ }
+  return "unverified";
+}
+
+export async function readManagedWorkerCatalog({ endpoint, credential, observe, workspaceId, refresh }) {
+  if (refresh === "pending") return workerCatalog({
+    description: "Praxis is refreshing Manager tools after an update. Wait for the Manager to reconnect, then check /tools.",
+  });
+  if (refresh === "unverified") return workerCatalog({
+    description: "Praxis could not verify the updated Manager tools. Finish any active turn, reopen Praxis and check /tools. Keep the existing conversation.",
+  });
   const unavailable = () => workerCatalog({
     description: "Could not verify the current Praxis service. Check System health, reconnect and refresh /tools after the current turn.",
   });
@@ -202,13 +223,15 @@ export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, 
   if (process.platform !== "win32" || !["legacy", "stale"].includes(observed.state)) return false;
   const helper = fileURLToPath(new URL("../hermes/managed-mcp-owner.py", import.meta.url));
   const invoke = async (operation, expected, operations, independentlyOwnedCards) => {
+    const input = JSON.stringify({ operation, expected, operations, independentlyOwnedCards,
+      operationCount: operations?.length ?? 0, node: process.execPath, port: state.mcpPort, board, environment, key });
+    if (Buffer.byteLength(input) > 4 * 1024 * 1024) return false;
     const processCall = run(python, ["-I", "-B", helper], { windowsHide: true, timeout: 14_000, maxBuffer: 8_192,
       env: { ...hermesEnvironment(state.sharedCodexHome ?? board.boardHome), HERMES_KANBAN_HOME: board.boardHome,
         ...(releaseRoot && { HERMES_INSTALL_ROOT: releaseRoot }) },
     });
     processCall.child.stdin.on("error", () => {});
-    processCall.child.stdin.end(JSON.stringify({ operation, expected, operations, independentlyOwnedCards,
-      node: process.execPath, port: state.mcpPort, board, environment, key }));
+    processCall.child.stdin.end(input);
     return JSON.parse((await processCall).stdout);
   };
   try {

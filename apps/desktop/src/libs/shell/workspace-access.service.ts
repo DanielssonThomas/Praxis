@@ -44,15 +44,18 @@ export class WorkspaceAccessService {
       }
       if ((phase === "workspace" || phase === "reconnecting") && status === "connected"
           && this.host.workspaceEnrollmentPending()) {
+        this.operator.rememberOverviewWorkspace();
         this.verifiedWorkspace = undefined;
         this.phase.set("enrollment");
         return;
       }
 
       // Observe verified access before consulting the nonreactive scope.
-      const authorized = this.navigation.view().id !== "overview" ||
+      const overview = this.navigation.view().id === "overview";
+      const authorized = !overview ||
         (this.operator.overviewAuthorizationVerified() && this.operator.isManaged("overview"));
       const retain = this.canRetainRoute() && authorized;
+      if (!overview || !retain) this.operator.rememberOverviewWorkspace();
       if (phase === "workspace" && status !== "connected") {
         if (this.retainingDispatcher()) return;
         if (status === "unavailable" && retain && this.verifiedWorkspace) this.phase.set("reconnecting");
@@ -65,8 +68,10 @@ export class WorkspaceAccessService {
           this.verifiedWorkspace = undefined;
           return;
         }
-        this.verifyWorkspace(onCleanup, () => this.open() && this.canRetainRoute(),
-        workspace => { this.verifiedWorkspace = workspace; });
+        this.verifyWorkspace(onCleanup, () => this.open() && this.canRetainRoute(), workspace => {
+          this.verifiedWorkspace = workspace;
+          if (overview) this.operator.rememberOverviewWorkspace(workspace);
+        });
       } else if (phase === "reconnecting") {
         if (!retain || status === "unconfigured") {
           this.returnToSetup();
@@ -83,6 +88,7 @@ export class WorkspaceAccessService {
   }
 
   private returnToSetup(): void {
+    this.operator.rememberOverviewWorkspace();
     this.verifiedWorkspace = undefined;
     this.phase.set("setup");
   }

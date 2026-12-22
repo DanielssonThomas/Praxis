@@ -28,6 +28,7 @@ import {
 } from "./skills.js";
 import type { CuratedSkills } from "./skills.js";
 import { cardStatus, inspectWorkspaceWorker, listWorkspaceWorkers } from "./workspace-workers.js";
+import { invalidatedReview } from "./invalidated-review.js";
 import { canRequestWorkerReview, preparedWorkerReviewInput, workerControlGrant, workerReplyAcknowledgementId, workerReviewGrantDigest } from "./prepared-worker-review.js";
 import type { ManagedQuestionTools } from "./models/prepared-worker-review.model.js";
 import type { Grant, Options, ToolErrorCode, ToolOperation } from "./models/mcp.model.js";
@@ -439,10 +440,17 @@ function makeMcp({ store, runtime, managedBoard, memory, skills, settingsPath, w
         : { availability: "unavailable", reason: "No active question access. Pending questions are unknown. Check the operator's Activity view." } };
     }));
     mcp.registerTool("inspect_workspace_worker", {
-      description: "Read one worker by sessionId from list_workspace_workers. Check currentAction.reviewVerdict for the reported advisory outcome. Passing verification alone cannot establish approval." + readGuidance,
-      inputSchema: z.strictObject({ sessionId: sessionIdSchema }),
+      description: "Read one worker by sessionId from list_workspace_workers. A ready checkout can have deferred dependencies. Check currentAction.projectPreparation separately for project setup. Check currentAction.reviewVerdict for the reported advisory outcome. Passing verification alone cannot establish approval. To check a known local review invalidated before approval, supply only workspaceId and requestId. This receipt never grants access." + readGuidance,
+      inputSchema: z.strictObject({ sessionId: sessionIdSchema.optional(), workspaceId: workspaceIdSchema.optional(),
+        requestId: eventIdSchema.optional() }),
       annotations: { readOnlyHint: true },
-    }, ({ sessionId }) => answer(() => {
+    }, ({ sessionId, workspaceId, requestId }) => answer(() => {
+      if (!sessionId || workspaceId || requestId) {
+        const review = !sessionId && workspaceId && requestId && invalidatedReview(store, workspaceBoard, workspaceId, requestId);
+        authorize();
+        if (!review) throw new ToolError("forbidden", "The review is outside the current workspace scope.");
+        return { review };
+      }
       const worker = inspectWorkspaceWorker(store, workspaceBoard, sessionId);
       authorize();
       if (!worker) throw new ToolError("forbidden", "The worker is outside the current workspace scope.");

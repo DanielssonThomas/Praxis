@@ -54,9 +54,14 @@ export class DesktopRequestOrganism {
   private readonly activity = inject(ActivityService);
   private readonly presentation = inject(DesktopPresentationService);
   protected readonly review = this.desktop.review;
-  protected readonly item = computed(() => this.review.selection() ?? this.review.pending()[0]);
+  protected readonly item = computed(() => this.review.previous() ? undefined : this.review.selection() ?? this.review.pending()[0]);
   protected readonly info = instructions;
   readonly disabled = input(false);
+  protected readonly showHealth = computed(() => this.review.queueOffline() && this.navigation.view().id !== "health");
+
+  protected openHealth() {
+    if (this.showHealth() && !this.disabled() && !this.review.busy()) void this.navigation.navigate("health");
+  }
 
   constructor() {
     if (!this.desktop.available) return;

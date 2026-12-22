@@ -59,6 +59,7 @@ export type WorkerStopRequest = {
   requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
   board: string; boardIdentity: string; scopeDigest: string;
   manager?: WorkerReviewManager;
+  client?: { id: string; version: number; delegationId: EventId };
   admission: { operation: string; digest: string; scope: {
     approval: string; board: string; card: string; claim: string; epoch: number; generation: number; identity: string; run: number;
   } };
@@ -69,6 +70,7 @@ export type WorkerMessageRequest = {
   requestId: EventId; workspaceId: WorkspaceId; workerId: string; card: string; run: number;
   board: string; boardIdentity: string; scopeDigest: string;
   manager?: WorkerReviewManager;
+  client?: { id: string; version: number; delegationId: EventId };
   questionId?: EventId;
   admission: { operation: string; digest: string; scope: {
     approval: string; author: string; board: string; card: string; claim: string; run: number; text: string;
@@ -80,7 +82,7 @@ export type WorkerWorktreeRecord = {
   source: Source; scopeDigest: string; board: string; assignee: string;
   path: string; branch: string; ownerPid: number;
   preparation: Preparation; dispatch: Dispatch; retention: Retention;
-  admissionFailure?: "reporting" | "scope" | "expired";
+  admissionFailure?: "reporting" | "scope" | "expired" | "checkout";
   staged?: { rootAnchor: string; gitAnchor: string; ownerIdentity?: string };
   projectReadiness?: ProjectReadiness;
   preparedBrief?: string;

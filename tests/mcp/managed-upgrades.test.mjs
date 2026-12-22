@@ -276,7 +276,8 @@ def exact_tick_lock(path):
     PRAXIS_KANBAN_HERMES_HOME: home, PRAXIS_KANBAN_BOARD: "default" };
   const call = (operation, fields = {}) => JSON.parse(execFileSync(process.env.PRAXIS_TEST_WINDOWS_MANAGED_MCP_PYTHON, ["-I", "-B", helper], {
     windowsHide: true, encoding: "utf8", timeout: 8000, env: { ...process.env, FIXTURE_BOARDS: home },
-    input: JSON.stringify({ operation, board, environment, key, node: process.execPath, port: state.mcpPort, ...fields }),
+    input: JSON.stringify({ operation, board, environment, key, node: process.execPath, port: state.mcpPort,
+      operationCount: fields.operations?.length ?? 0, ...fields }),
   }));
   const owner = call("observe");
   assert.equal(owner?.pid, child.pid);
@@ -374,7 +375,24 @@ def exact_tick_lock(path):
     await closed;
   }
   assert.equal(child.exitCode, null, "Foreign, replaced and busy owners must not be retired.");
-  assert.equal(call("retire", maintenance), true);
+  const records = [...maintenance.operations];
+  for (let index = 0; index < 62; index++) {
+    const digest = createHash("sha256").update("prior-reservation-" + index).digest("hex");
+    const key = "worker_" + digest;
+    records.push({ ...unsubmitted, key, path: join(home, key), branch: "praxis/worker/" + digest });
+  }
+  assert.equal(records.length, 65);
+  const large = { ...maintenance, operations: records };
+  for (const tail of [unsubmitted, { ...records.at(-1), ownerPid: process.pid },
+    { ...records.at(-1), branch: unsubmitted.branch }]) {
+    assert.equal(call("retire", { ...large, operations: [...records.slice(0, -1), tail] }), false);
+  }
+  assert.equal(call("retire", { ...large, operations: records.slice(0, -1), operationCount: 65 }), false);
+  assert.equal(call("retire", { ...large, operationCount: null }), false);
+  assert.equal(call("retire", { ...large, excess: "x".repeat(4 * 1024 * 1024) }), null);
+  assert.equal(call("retire", { ...large, operations: [...records.slice(1), { ...ended, run: "8" }] }), false);
+  assert.equal(child.exitCode, null, "A partial or invalid proof must not retire the service.");
+  assert.equal(call("retire", large), true, "The owner must corroborate the entire history, including record 65.");
   if (child.exitCode === null) await once(child, "exit");
   assert.equal(child.exitCode, 0);
 }
@@ -668,6 +686,48 @@ test("the maintenance handoff fences ended Worker history for an exact native ow
   other.prepare("UPDATE worker_worktree SET payload=json_set(payload,'$.dispatch','submitting') WHERE id=?").run(uncertainKey);
   assert.equal(await refuse(), false);
   other.prepare("UPDATE worker_worktree SET payload=? WHERE id=?").run(JSON.stringify(uncertainWorker), uncertainKey);
+  // A long history must reach the native owner as one complete proof. No prefix
+  // can authorize retirement while a conflicting record at the end is omitted.
+  const large = new OperationalStore(path);
+  const added = [];
+  try {
+    for (let i = 0; i < 63; i++) {
+      const sessionId = "session_prior_" + i, taskId = "task_prior_" + i, requestId = "event_prior_" + i;
+      const digest = createHash("sha256").update(JSON.stringify([requestId, sessionId])).digest("hex");
+      const id = "worker_" + digest;
+      const item = { ...worker, id, requestId, sessionId, taskId, branch: "praxis/worker/" + digest,
+        path: join(source.worktreeRoot, id), native: { ...worker.native, taskId: "t_" + digest.slice(0, 8), runId: String(100 + i) } };
+      large.recordTask({ schemaVersion: 1, id: taskId, title: "Older task" });
+      large.recordSession({ schemaVersion: 1, id: sessionId, taskId });
+      large.managerDelegations.insert({ requestId, sessionId, taskId, workspaceId, repositoryId, checkoutId, base: source.base,
+        revision: source.revision, profile: { name: worker.assignee } });
+      assert.ok(large.workerWorktrees.reserve(item));
+      added.push(item);
+    }
+  } finally { large.close(); }
+  const exact = new Set([uncertainKey, id, ...added.map(item => item.id)]);
+  let received = false;
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, intakeBoard, proveAndRetire(candidates, cards) {
+    received = true;
+    assert.equal(candidates.length, 65);
+    assert.deepEqual(new Set(candidates.map(entry => entry.key)), exact);
+    assert.ok(added.every(item => cards.includes(item.native.taskId)));
+    assert.throws(() => other.exec("BEGIN IMMEDIATE"), { errcode: 5 });
+    return false;
+  } }), false);
+  assert.ok(received, "The complete 65-record proof must reach the owner.");
+  const tail = added.at(-1);
+  for (const change of [{ dispatch: "submitting" }, { preparation: "preparing" }, { board: "d".repeat(64) },
+    { native: { ...tail.native, outcome: "running" } }, { result: { status: "verifying" } }]) {
+    replace.run(JSON.stringify({ ...tail, ...change }), tail.id);
+    assert.equal(await refuse(), false);
+  }
+  replace.run(JSON.stringify(tail), tail.id);
+  assert.equal(await fenceIdleManagedMcpOperations(path, { board, intakeBoard, proveAndRetire: entries => entries.length === 65 }), true);
+  const tooLarge = { ...tail, native: { ...tail.native, taskId: "t_" + "a".repeat(65) } };
+  replace.run(JSON.stringify(tooLarge), tail.id);
+  assert.equal(await refuse(), false);
+  replace.run(JSON.stringify(tail), tail.id);
   other.prepare("UPDATE workspace_checkout SET checkout_root_anchor='changed' WHERE id=?").run(checkoutId);
   assert.equal(await refuse(), false);
 });

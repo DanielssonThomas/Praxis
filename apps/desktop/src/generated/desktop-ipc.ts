@@ -658,6 +658,7 @@ export type DesktopRequestReceipt_Deserialize = {
 	workspaceId?: string | null,
 	action: DesktopAction,
 	actor: string,
+	requester?: DesktopRequester | null,
 	createdAt: number | null,
 	expiresAt: number | null,
 	status: string,
@@ -671,6 +672,7 @@ export type DesktopRequestReceipt_Serialize = {
 	workspaceId: string | null,
 	action: DesktopAction,
 	actor: string,
+	requester?: DesktopRequester,
 	createdAt: number | null,
 	expiresAt: number | null,
 	status: string,
@@ -690,6 +692,11 @@ export type DesktopRequestReview = DesktopRequestReview_Serialize | DesktopReque
 export type DesktopRequestReview_Deserialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId?: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; update?: DesktopUpdateInspection_Deserialize | null } | { kind: "finish"; submissionId: string; workspaceId?: string | null; action: DesktopAction; claimId: string; outcome: string };
 
 export type DesktopRequestReview_Serialize = { kind: "list" } | { kind: "decline"; submissionId: string; workspaceId: string | null; action: DesktopAction } | { kind: "begin"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; update?: DesktopUpdateInspection_Serialize } | { kind: "finish"; submissionId: string; workspaceId: string | null; action: DesktopAction; claimId: string; outcome: string };
+
+export type DesktopRequester = {
+	name: string,
+	reference: string,
+};
 
 export type DesktopUpdateInspection = DesktopUpdateInspection_Serialize | DesktopUpdateInspection_Deserialize;
 

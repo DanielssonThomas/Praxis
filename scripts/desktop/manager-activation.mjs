@@ -131,8 +131,8 @@ function sameCredentials(left, right) {
   return left.gateway === right.gateway && left.mcp === right.mcp;
 }
 
-function journalFor(root) {
-  const path = join(root, "manager-activation.json");
+function journalFor(root, catalog = false) {
+  const path = join(root, catalog ? "manager-catalog.json" : "manager-activation.json");
   const lockPath = join(root, "setup-lock.sqlite");
   const snapshot = () => {
     const contents = readOwned(path, true);
@@ -144,7 +144,8 @@ function journalFor(root) {
         (row.successor && (!safeDigest.test(row.successor.binding) || !safeDigest.test(row.successor.incarnation) ||
           row.successor.dispatcher !== row.owner?.dispatcher)) ||
         !safeDigest.test(row.owner?.binding) || !safeDigest.test(row.owner?.incarnation) ||
-        (row.phase !== "complete" && !(credentialPair(row.credential?.previous) && credentialPair(row.credential?.next)))) throw unavailable();
+        (row.phase !== "complete" && (catalog ? typeof row.credential?.carry !== "boolean" :
+          !(credentialPair(row.credential?.previous) && credentialPair(row.credential?.next))))) throw unavailable();
     return { contents, row };
   };
   return {
@@ -208,6 +209,13 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
   const profileFile = join(state.sharedCodexHome ?? home, "profiles", state.managerProfile, ".env");
   const script = fileURLToPath(new URL("../hermes/manager-owner.py", import.meta.url));
   const journal = journalFor(root);
+  const catalogInFlight = () => {
+    if (!sharedOwner) return false;
+    try {
+      const row = journalFor(root, true).read();
+      return !!row && row.phase !== "complete";
+    } catch { return true; }
+  };
   const readConnection = () => ownedConnection(connection, state);
   const binding = state.managerResetBinding ?? digest(origin + "\0" + state.manager.gateway);
   if (!safeDigest.test(binding)) throw unavailable();
@@ -282,7 +290,85 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
     binding,
     apiKey: () => readConnection().state.manager.gateway,
     pending: () => { const row = journal.read(); return row && row.phase !== "complete"; },
+    // Hermes discovers the MCP schemas at gateway start. Keep a separate, credential-free
+    // restart receipt so recovery never performs a Manager reset or replays a user turn.
+    catalogInFlight,
+    catalogPending(build) {
+      const row = journalFor(root, true).read();
+      return !row || row.phase !== "complete" || row.request.generation !== build;
+    },
+    async refreshCatalog(build, current) {
+      if (!sharedOwner || !safeDigest.test(build)) throw unavailable();
+      const catalog = journalFor(root, true);
+      const connection = readConnection();
+      let activation = journal.read();
+      if (activation && activation.phase !== "complete") throw unavailable();
+      const request = { key: "catalog-" + build, generation: build,
+        scope: digest(JSON.stringify([connection.contents, activation?.request])) };
+      const previous = activation?.request;
+      const intent = previous ? digest(JSON.stringify([previous.key, previous.generation, previous.scope]))
+        : digest(JSON.stringify([request.key, request.generation, request.scope]));
+      const owner = sharedOwner(intent);
+      const retained = owner.retainDispatcher();
+      const profile = readOwned(profileFile);
+      const authority = readAuthority(connection.state.manager).contents;
+      checkProfile(profile, connection.state.manager);
+      const verifyScope = () => {
+        if (!retained?.() || readConnection().contents !== connection.contents || readOwned(profileFile) !== profile ||
+            readOwned(authorityFile) !== authority || JSON.stringify(journal.read()) !== JSON.stringify(activation)) throw unavailable();
+      };
+      const verifyService = async () => {
+        verifyScope();
+        if (!await current()) throw unavailable();
+        verifyScope();
+      };
+      const published = async () => {
+        await verifyService();
+        return credentials.published();
+      };
+      return activateManagedManager(request, { journal: catalog, verifyScope,
+        owner: { ...owner,
+          async park(expected, verify) {
+            if (!await published()) throw unavailable();
+            await owner.park(expected, verify);
+          },
+          async serve(expected, verify) {
+            await verifyService();
+            await owner.serve(expected, verify);
+          },
+        },
+        credentials: {
+          async prepare() {
+            if (!await published()) throw unavailable();
+            const live = await owner.read();
+            if (live?.state !== "served" || !live.idle) throw unavailable();
+            const carry = Boolean(activation?.successor?.dispatcher && live.intentOwner && sameOwner(live, activation.successor));
+            return { carry };
+          },
+          async stage() { await verifyService(); },
+          verified: published, published,
+          async publish({ carry }, verify) {
+            if (!carry) return;
+            // Keep an existing approval bound to this exact verified successor. An unrelated
+            // Manager or a replaced dispatcher can never acquire review authority here.
+            const row = catalog.read();
+            const live = await owner.read(row?.successor);
+            if (row?.phase !== "verified" || !row.successor || !activation?.successor?.dispatcher ||
+                !sameRequest(row.request, request) || live?.state !== "served" || !live.intentOwner ||
+                !sameOwner(live, row.successor) || row.owner.dispatcher !== row.successor.dispatcher ||
+                row.owner.binding !== row.successor.binding || row.owner.incarnation === row.successor.incarnation) throw unavailable();
+            if (sameOwner(activation.successor, row.successor)) return;
+            if (!sameOwner(activation.successor, row.owner)) throw unavailable();
+            verify();
+            const updated = { ...activation, successor: row.successor };
+            await journal.write(updated);
+            activation = updated;
+          },
+        },
+      });
+    },
     async eligible() {
+      if (catalogInFlight()) return false;
       const owner = sharedOwner ? await sharedOwner().read() : await native("observe");
       return owner?.state === "served" && owner.idle && await credentials.published();
     },
@@ -313,6 +399,7 @@ export function managedManagerActivation({ root, home, state, origin, endpoint, 
       } catch { /* Missing or changed managed owner cannot authorize a worker review. */ }
     },
     activate(request, verifyScope) {
+      if (catalogInFlight()) throw conflicting();
       const intent = digest(JSON.stringify([request.key, request.generation, request.scope]));
       const owner = sharedOwner ? sharedOwner(intent) : { read: () => native("observe", undefined, intent), park: proof => lifecycle("park", proof, "parked", intent),
         serve: proof => lifecycle("serve", proof, "served", intent), finish: proof => lifecycle("finish", proof, "served", intent) };

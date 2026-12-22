@@ -57,6 +57,38 @@ test('reservation guidance follows only the matching profile and changes with cu
   assert.ok((await call('state')).isError);
 });
 
+test('one board observation avoids positive worktree guidance on inconsistent or missing board evidence', async t => {
+  let board = [{ id: 'board', state: 'unavailable', checkedAt: 123, detail: 'private' }];
+  let state = 'unverified';
+  const call = await connect(t, async path => {
+    if (path === 'manager/delegation') return { workspaceId: 'w', availability: 'ready', requests: [] };
+    if (path === 'workspaces') return { selected: { id: 'w' } };
+    if (path === 'activity/operations') return { workspaceId: 'w', operations: [] };
+    if (path === 'activity') return [];
+    if (path === 'desktop/system-health') return { checks: [
+      { id: 'worktrees', state, checkedAt: 123 }, ...board,
+    ] };
+    return {};
+  });
+  const read = async () => JSON.parse((await call('state')).content[0].text).checks;
+  const [worktrees, unavailable] = await read();
+  assert.doesNotMatch(JSON.stringify(worktrees), /are readable/);
+  assert.match(worktrees.nextAction, /board/i);
+  assert.match(unavailable.nextAction, /board.*refresh/i);
+  assert.doesNotMatch(JSON.stringify(unavailable), /private/);
+  state = 'unavailable';
+  const [blocked] = await read();
+  assert.match(blocked.nextAction, /workspace.*board.*refresh/i);
+  assert.match(blocked.evidence, /could not confirm.*board/i);
+  state = 'unverified';
+  board = [];
+  assert.doesNotMatch((await read())[0].evidence, /are readable/);
+  board = [{ id: 'board', state: 'ready', checkedAt: 123 }];
+  assert.match((await read())[0].evidence, /board are readable/);
+  board.push({ id: 'board', state: 'unavailable' });
+  assert.doesNotMatch((await read())[0].evidence, /are readable/);
+});
+
 test('operator health cannot infer missing configuration from a failed workspace check', async t => {
   let state = 'unavailable';
   const ids = ['workers', 'repositories', 'approvals', 'worktrees'];
@@ -373,6 +405,26 @@ test('questions and request_answer bind each read or proposal to a live workspac
     { status: 'review_requested', requestId: 'event_reply' });
   assert.deepEqual(calls, [{ kind: 'questions', ...scope, limit: 10 },
     { kind: 'questions', ...scope, before, limit: 3 }, { kind: 'request_answer', ...reply }]);
+});
+
+test('a lost Manager history response gives read-only recovery through the SDK', async t => {
+  const calls = [];
+  let refusal = false;
+  const read = operator(1234, 'private-operator', async (url, options) => {
+    calls.push([new URL(url).pathname, options.method]);
+    if (refusal) return Response.json({ error: 'Manager history access was refused. Check System health.' }, { status: 503 });
+    throw new Error('private history failure');
+  });
+  const call = await connect(t, read);
+  const lost = await call('read', { view: 'manager/turn' });
+  assert.equal(lost.isError, true);
+  assert.match(lost.content[0].text, /history.*reconnect.*without resending/i);
+  assert.doesNotMatch(lost.content[0].text, /private|token/);
+  refusal = true;
+  const refused = await call('read', { view: 'manager/turn' });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /HTTP 503.*access.*System health/i);
+  assert.deepEqual(calls, [['/api/manager/turn', 'GET'], ['/api/manager/turn', 'GET']]);
 });
 
 test('a dropped Manager stream explains exact status recovery without leaking the prompt', async () => {

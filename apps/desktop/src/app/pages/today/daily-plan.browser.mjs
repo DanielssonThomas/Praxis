@@ -24,7 +24,7 @@ function install(view, failure) {
     candidate.dispatch = originalPreview;
   };
   native.invoke = async (command,args) => {
-    window.planCalls.push(command);
+    window.planCalls.push({ command, operation: args?.operation?.kind });
     if (command === 'read_daily_plan') {
       window.planSources.push(args.fromManager);
       if (failure) throw { code: 'unavailable', message: failure };
@@ -118,6 +118,33 @@ for (const failure of [null, 'Workspace plan unavailable']) test(`/daily reports
   await page.waitForURL('**/#/manager');
   assert.equal(await panel.count(), 0);
 });
+function unexpectedPreviewCalls(calls) {
+  const reads = new Set(['read_daily_plan', 'read_workspace_registry', 'host_status', 'read_overview', 'read_activity',
+    'unlock_overview', 'manager_catalog', 'plugin:window|is_maximized', 'read_settings']);
+  return calls.filter(({ command, operation }) => {
+    if (command === 'exchange_desktop_presentation') return operation !== 'poll';
+    if (command === 'review_desktop_request') return operation !== 'list';
+    return !reads.has(command);
+  });
+}
+
+test('Daily plan preview permits only read operations on the shared desktop routes', () => {
+  const actions = [
+    { command: 'request_daily_dispatch' },
+    { command: 'exchange_desktop_presentation', operation: 'acknowledge' },
+    { command: 'exchange_desktop_presentation', operation: 'leave' },
+    { command: 'review_desktop_request', operation: 'begin' },
+    { command: 'review_desktop_request', operation: 'finish' },
+    { command: 'review_desktop_request', operation: 'decline' },
+    { command: 'review_desktop_request' },
+    { command: 'unknown' },
+  ];
+  assert.deepEqual(unexpectedPreviewCalls([
+    { command: 'read_settings' }, { command: 'exchange_desktop_presentation', operation: 'poll' },
+    { command: 'review_desktop_request', operation: 'list' }, ...actions,
+  ]), actions);
+});
+
 test('Overview: keyboard Daily plan preview, revised local lanes and return focus', async t => {
   const initialize = `(${installManagerFixture})({deviceOperator:true,workspaceInit:{workspaceId:'workspace_local',state:'ready'}});(${install})(${JSON.stringify(view)});`;
   const page = await suite.open(t, { width: 1280, height: 800 }, 'daily-plan-overview', '#/overview', { initialize });
@@ -141,9 +168,13 @@ test('Overview: keyboard Daily plan preview, revised local lanes and return focu
   await detail.getByRole('heading',{name:'PAX-32'}).waitFor();
   assert.match(await detail.innerText(),/Blocker\s+PAX-17/); assert.match(await detail.innerText(),/contract verification.*next working day/s);
   await suite.capture(page, 'daily-plan-overview-blocked');
+  // Keep the preview open across a shell poll and a read of pending desktop requests.
+  await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('review_desktop_request', { operation: { kind: 'list' } }));
+  await page.waitForFunction(() => window.planCalls.some(call => call.command === 'exchange_desktop_presentation'));
+  assert.deepEqual(await page.evaluate(() => window.dispatchCalls), []);
   const calls = await page.evaluate(() => window.planCalls);
-  assert.equal(calls.filter(c=>c==='read_daily_plan').length,1);
-  assert.deepEqual(calls.filter(c=>!['read_daily_plan','read_workspace_registry','host_status','read_overview','read_activity','unlock_overview','manager_catalog','plugin:window|is_maximized'].includes(c)),[]);
+  assert.equal(calls.filter(call => call.command === 'read_daily_plan').length, 1);
+  assert.deepEqual(unexpectedPreviewCalls(calls), []);
   await plan.getByRole('link',{name:/Back to/}).press('Enter');
   await page.waitForFunction(() => document.activeElement?.id === 'overview-daily-plan');
 });

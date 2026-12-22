@@ -65,6 +65,8 @@ export function operator(port, token, send = fetch, revalidate) {
         if (method === 'GET') {
           if (!attempt && response?.ok !== false && revalidate && ['workspaces', 'desktop/status'].includes(route) &&
               await revalidate().catch(() => false)) continue;
+          if (route === 'manager/turn')
+            throw new Failure('Manager history read failed. Reconnect to Praxis Desktop and reopen Manager without resending your last message.');
           throw new Failure(route + ' read failed. Reconnect to Praxis Desktop and check the selected workspace.');
         }
         if (route === 'activity/decision')
@@ -145,9 +147,16 @@ function page(value, offset, limit) {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, Array.isArray(v) ? slice(v) : v]));
 }
 
-function healthCheck({ id, state, checkedAt, observedAt }) {
+function healthCheck({ id, state, checkedAt, observedAt }, boardState) {
   const check = { id, state, ...(Number.isSafeInteger(checkedAt) && { checkedAt }),
     ...(Number.isSafeInteger(observedAt) && { observedAt }) };
+  if (id === 'board' && state === 'unavailable') return { ...check,
+    evidence: 'Praxis could not confirm access to the Kanban board.',
+    nextAction: 'Check the managed board connection and refresh state.' };
+  if (id === 'worktrees' && ((state === 'unverified' && boardState !== 'ready')
+    || (state === 'unavailable' && boardState === 'unavailable'))) return { ...check,
+    evidence: 'This snapshot could not confirm board access or worktree creation.',
+    nextAction: 'Check the selected workspace and Kanban board, then refresh state.' };
   if (state === 'unverified') {
     if (id === 'provider') return { ...check, evidence: 'The host checked Manager configuration only.',
       nextAction: 'Open Setup and test the provider connection. Worker activity cannot verify sign-in.' };
@@ -180,7 +189,9 @@ async function snapshot(request) {
   if (manager && manager.workspaceId !== workspaceId || log && log.workspaceId !== workspaceId) {
     throw new Failure('Workspace changed during observation. Refresh state.');
   }
-  const checks = health?.checks?.map(healthCheck);
+  const boards = health?.checks?.filter(check => check.id === 'board');
+  const boardState = boards?.length === 1 ? boards[0].state : undefined;
+  const checks = health?.checks?.map(check => healthCheck(check, boardState));
   const counts = (items, field) => items ? Object.fromEntries(Object.entries(Object.groupBy(items, i => i[field]))
     .map(([k, v]) => [k, v.length])) : null;
   const requests = manager?.requests?.map(({ requestId, taskId, stage, retention, attemptDetail, approvalReason, result }) =>

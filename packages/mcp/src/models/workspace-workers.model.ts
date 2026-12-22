@@ -23,7 +23,12 @@ export type WorkspaceWorkerSummary = Pick<Worktree, "dispatch" | "retention"> & 
   nextAction?: string;
 };
 
+type Project = NonNullable<Worktree["projectReadiness"]>;
+
 export type WorkspaceWorkerAction = Pick<Worktree, "preparation" | "dispatch"> & {
+  projectPreparation: { status: "unknown" } | (Pick<Project, "mode" | "status"> & {
+    preAssignmentApplication?: NonNullable<Project["application"]>["status"];
+  });
   testOutcome: { availability: "unavailable" } |
     ({ availability: "reported"; runId: string } & WorkerTestOutcome);
   verification?: NonNullable<Worktree["result"]>["status"];

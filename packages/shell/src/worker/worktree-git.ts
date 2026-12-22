@@ -18,6 +18,12 @@ export const workerGitEnvironment = Object.freeze({
 });
 const gitStorageTrees = new Set(["refs", "objects", "logs", "worktrees"]);
 
+export class WorkerCheckoutError extends Error {
+  constructor() {
+    super("Git did not confirm worker checkout creation.");
+  }
+}
+
 export class UntrackedWorkerFilesError extends Error {
   constructor() {
     super("Stage or commit new source files before verifying this worker's changes.");
@@ -47,7 +53,8 @@ async function git(directory: string, ...args: string[]) {
       ...workerGitEnvironment,
       GIT_GRAFT_FILE: process.platform === "win32" ? "NUL" : "/dev/null",
     },
-    windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024,
+    // Populating a new worktree can take longer than a local metadata probe on Windows.
+    windowsHide: true, timeout: args[0] === "worktree" && args[1] === "add" ? 60_000 : 10_000, maxBuffer: 1024 * 1024,
   }).then(({ stdout }) => stdout);
 }
 
@@ -199,7 +206,12 @@ export async function prepareWorkerWorktree(record: Record) {
   await worktreeParent(record);
   await verifyRegisteredCheckout(record.source);
   if (await present(record.path)) throw new Error("The worker worktree folder already exists.");
-  await git(record.source.path, "worktree", "add", "--no-track", "-b", record.branch, "--", record.path, record.source.revision);
+  try {
+    await git(record.source.path, "worktree", "add", "--no-track", "-b", record.branch, "--", record.path, record.source.revision);
+  } catch {
+    // Even on timeout a Git child may still populate the allocated directory. Never adopt or retry it.
+    throw new WorkerCheckoutError();
+  }
   return verifyWorkerPreparation(record);
 }
 
