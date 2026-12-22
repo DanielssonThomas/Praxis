@@ -54,6 +54,71 @@ function fixture(t) {
     reopen() { store.close(); store = new OperationalStore(file); view = service(); } };
 }
 
+function managerView(t, { configured = true, granted = true, loadActivity } = {}) {
+  const f = fixture(t);
+  const a = f.add(1), b = f.add(2);
+  const principalId = "principal_overview";
+  const grant = { principalId, tokenDigest: "c".repeat(64), taskIds: [], sessions: [], actionKinds: [] };
+  let current = granted ? grant : undefined;
+  const sessionReview = (row, state, actorId = principalId) => ({
+    requestId: "event_review_" + row.sessionId, actorId, state,
+    action: { target: { kind: "session", id: row.sessionId } },
+  });
+  const first = sessionReview(a, "attention"), second = sessionReview(b, "processing");
+  const activity = [...f.activity, first, second];
+  const service = new OverviewService({ store: f.store, managerPrincipal: configured ? principalId : undefined,
+    loadGrants: async () => current ? [current] : [], loadWorktrees: async () => [...f.rows.values()],
+    loadActivity: async () => loadActivity ? loadActivity(activity) : activity, preferenceActivity: () => activity });
+  return { read: () => service.list(1, "attention"), first, second,
+    replace() { current = { ...grant, tokenDigest: "d".repeat(64) }; } };
+}
+
+test("Overview retains managed reviews without a current Manager highlight", async t => {
+  for (const options of [{ granted: false }, { configured: false }]) {
+    const f = managerView(t, options);
+    const result = await f.read();
+    assert.equal(result.panes.length, 2);
+    assert.equal(result.association.available, false);
+    assert.equal(result.panes.some(pane => pane.highlighted), false);
+    assert.match(result.association.reason, /highlight.*open Activity/i);
+    assert.doesNotMatch(result.association.reason, /principal/i);
+    assert.equal(result.panes[0].preference, undefined, "the unresolved session review still matters");
+    f.first.state = "resolved";
+    assert.ok((await f.read()).panes[0].preference);
+  }
+});
+
+test("Overview withdraws a stale Manager highlight if the association changes during Activity", async t => {
+  let replace = true;
+  const f = managerView(t, { loadActivity(activity) {
+    if (replace) f.replace();
+    replace = false;
+    return activity;
+  } });
+  const stale = await f.read();
+  assert.equal(stale.association.available, false);
+  assert.match(stale.association.reason, /highlight.*open Activity/i);
+  assert.ok(stale.panes.every(pane => !pane.highlighted));
+  assert.equal(stale.panes[0].preference, undefined);
+  const current = await f.read();
+  assert.equal(current.association.available, true);
+  assert.deepEqual(current.panes.map(pane => pane.highlighted), [false, true]);
+  f.second.state = "resolved";
+  assert.deepEqual((await f.read()).panes.map(pane => pane.highlighted), [true, false]);
+  f.first.actorId = "principal_another";
+  assert.deepEqual((await f.read()).panes.map(pane => pane.highlighted), [false, false]);
+});
+
+test("Overview gives a next step when the Manager activity read fails", async t => {
+  const f = managerView(t, { loadActivity() { throw Error("private diagnostic"); } });
+  const result = await f.read();
+  assert.equal(result.association.available, false);
+  assert.match(result.association.reason, /unavailable.*System health/i);
+  assert.doesNotMatch(result.association.reason, /private diagnostic/i);
+  assert.equal(result.panes.length, 2);
+  assert.ok(result.panes.every(pane => !pane.highlighted && !pane.preference));
+});
+
 test("preference controls never offer a dismissal that only reconciled Activity permits", async t => {
   const f = fixture(t);
   f.add(1);

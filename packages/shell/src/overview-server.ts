@@ -10,7 +10,7 @@ import { ApprovalError, recordedAttemptActivity } from "@praxis/approvals";
 import type { ApprovalActivity } from "@praxis/approvals";
 import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { principalIdSchema, runtimeSessionSnapshotSchema, taskIdSchema, usageSchema, workerAssignmentSchema } from "@praxis/contracts";
-import type { RuntimeSessionSnapshot, Session, Usage } from "@praxis/contracts";
+import type { RuntimeSessionSnapshot, Usage } from "@praxis/contracts";
 import { HermesRuntime, HermesRuntimeError } from "@praxis/hermes-runtime";
 import type { HermesAssignment } from "@praxis/hermes-runtime";
 import { mcpAuthoritySchema } from "@praxis/mcp";
@@ -221,25 +221,16 @@ export class OverviewService {
     const registered = view ? eligible.filter(pane => pane.kind !== "worktree" || !pane.managedWorkspace || pane.managedWorkspace === selectedWorkspace)
       : eligible.slice(offset, offset + paneLimit);
 
-    let association: OverviewProjection["association"] = { available: false, reason: "A manager activity principal is not configured." };
-    let highlighted: Session["id"] | undefined;
+    const manager = managerPrincipal && grants.find(grant => grant.principalId === managerPrincipal);
+    let association: OverviewProjection["association"] = {
+      available: false, reason: "Manager highlights are off. Open Activity to review pending requests.",
+    };
+    const unavailable = { available: false as const, reason: "Manager activity is unavailable. Check System health and try again." };
     let reviews: ApprovalActivity[] | undefined;
-    const associated = grants.some(({ principalId }) => principalId === managerPrincipal);
-    if (loadActivity !== undefined && (associated || managed)) {
-      try {
-        const activity = await loadActivity();
-        reviews = activity;
-        if (associated) association = { available: true };
-        for (const item of activity) {
-          if (item.actorId === managerPrincipal && item.action.target.kind === "session"
-            && (item.state === "processing" || item.state === "attention")
-            && registered.some(({ session }) => session.id === item.action.target.id)) {
-            highlighted = item.action.target.id;
-          }
-        }
-      } catch {
-        association = { available: false, reason: "Manager activity is unavailable." };
-      }
+    // Managed attempts need Activity for their own reviews even without a Manager badge.
+    if (loadActivity && (manager || managed)) {
+      try { reviews = await loadActivity(); }
+      catch { association = unavailable; }
     }
 
     const panes = await Promise.all(registered.map(async (pane): Promise<OverviewPane> => {
@@ -277,10 +268,27 @@ export class OverviewService {
       }
       return {
         task, session, sessionName: store.workerName(task, session), ticket, runtime: observed, usageNotice,
-        highlighted: session.id === highlighted,
+        highlighted: false,
         control, worker, ...(pane.kind === "worktree" ? { worktree: pane.worktree } : {}),
       };
     }));
+    if (manager && reviews) {
+      // Both Activity and worker inspection can finish after the Manager changes.
+      try {
+        const current = (await loadGrants()).find(grant => grant.principalId === managerPrincipal);
+        if (JSON.stringify(current) === JSON.stringify(manager)) {
+          association = { available: true };
+          const sessions = new Map(panes.map(pane => [pane.session.id, pane]));
+          for (let i = reviews.length - 1; i >= 0; i--) {
+            const item = reviews[i];
+            if (item.actorId !== managerPrincipal || item.action.target.kind !== "session" ||
+                (item.state !== "processing" && item.state !== "attention")) continue;
+            const pane = sessions.get(item.action.target.id);
+            if (pane) { pane.highlighted = true; break; }
+          }
+        }
+      } catch { association = unavailable; }
+    }
     if (view) {
       // Session inspection may finish after a workspace switch. Never count or return the old rows.
       const workspaceChanged = managed && store.workspaces.snapshot().selected?.id !== selectedWorkspace;
