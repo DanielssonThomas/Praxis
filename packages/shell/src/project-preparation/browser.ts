@@ -1,7 +1,7 @@
-import { cp, lstat, realpath, writeFile } from "node:fs/promises";
+import { cp, lstat, realpath, rename, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { isWithin, readGitMetadata, rejectRedirects } from "../git-layout.js";
+import { gitDirectoryAnchor, isWithin, readGitMetadata, rejectRedirects } from "../git-layout.js";
 import { cacheKey, removeManagedRegistration, validateCacheTree, withDownloadStore } from "./cache.js";
 import { runTool, runtimeLibc } from "./tools.js";
 
@@ -65,20 +65,41 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
   const plan = await browserPlan(checkout, browsers, headlessChromium);
   if (!plan) return false;
   const { cli, key, included } = plan;
-  return withDownloadStore(workspaceCache, key, async (downloads) => {
+  return withDownloadStore(workspaceCache, key, async (downloads, _staging, mode) => {
+    const privateCopy = process.platform === "win32" && mode === "warm";
+    const anchor = privateCopy ? await gitDirectoryAnchor(downloads) : null;
+    if (privateCopy && !anchor) return false;
     const env = { ...environment, PLAYWRIGHT_BROWSERS_PATH: downloads, PLAYWRIGHT_SKIP_BROWSER_GC: "1" };
     await authorize();
     if (!(await runTool(cli, ["install", ...(headlessChromium ? ["--only-shell"] : []), ...included], checkout, env, budget())).ok) return false;
     await authorize();
     if (!(await runTool("-e", [launch, join(dirname(cli), "index.js"), ...included], checkout, env, budget(18_000))).ok) return false;
     // Playwright's link receipts contain the location of the local client package.
+    if (anchor && await gitDirectoryAnchor(downloads) !== anchor) return false;
     await removeManagedRegistration(downloads, ".links");
-    await validateCacheTree(downloads);
     await authorize();
+    if (anchor && await gitDirectoryAnchor(downloads) !== anchor) return false;
+    await validateCacheTree(downloads, { entries: 0, privateFiles: privateCopy });
     const target = join(checkout, workerBrowserDirectory);
     try { await lstat(target); return false; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    await cp(downloads, target, { recursive: true, force: false, errorOnExist: true });
+    // The warm cache already produced an isolated copy. On Windows a directory
+    // rename cannot replace an existing target. Cold publication still needs its own tree.
+    budget();
+    let moved = false;
+    if (anchor) {
+      await rejectRedirects(downloads);
+      if (await realpath(downloads) !== downloads || await gitDirectoryAnchor(downloads) !== anchor) return false;
+      try {
+        await rename(downloads, target);
+        moved = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+      }
+    }
+    if (!moved) await cp(downloads, target, { recursive: true, force: false, errorOnExist: true });
+    if (await realpath(target) !== target || (moved && await gitDirectoryAnchor(target) !== anchor)) return false;
+    budget();
     await writeFile(join(target, browserReceipt), key, { flag: "wx" });
     budget();
     return true;

@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { cp, lstat, mkdir, mkdtemp, opendir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { gitDirectoryAnchor, rejectRedirects } from "../git-layout.js";
@@ -53,13 +55,18 @@ function ownerAlive(pid: number) {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
-export async function validateCacheTree(path: string, budget = { entries: 0 }, depth = 0): Promise<void> {
+export async function validateCacheTree(path: string, budget: { entries: number; privateFiles?: boolean } = { entries: 0 },
+  depth = 0): Promise<void> {
   if (depth > 24 || !(await lstat(path)).isDirectory()) throw new Error("The shared download store is not safe to reuse.");
   for await (const entry of await opendir(path)) {
     if (++budget.entries > 150_000 || (!entry.isDirectory() && !entry.isFile())) {
       throw new Error("The shared download store exceeds supported contents.");
     }
     if (entry.isDirectory()) await validateCacheTree(join(path, entry.name), budget, depth + 1);
+    else if (budget.privateFiles) {
+      const file = await lstat(join(path, entry.name));
+      if (!file.isFile() || file.nlink !== 1) throw new Error("The private download store contains a linked file.");
+    }
   }
 }
 
@@ -148,6 +155,18 @@ export async function withDownloadStore<T>(workspaceCache: string, key: string,
     }
     staging = await mkdtemp(join(root, "private-"));
     stagingAnchor = await gitDirectoryAnchor(staging);
+    // Keep compressed workspace roots and existing entries intact. This directory was
+    // created empty by this invocation, before either the warm copy or a cold install.
+    const windows = process.env.SystemRoot;
+    if (process.platform === "win32" && windows && isAbsolute(windows)) {
+      await currentStaging(staging);
+      try {
+        await promisify(execFile)(join(windows, "System32", "compact.exe"), ["/U", "/Q", staging], {
+          windowsHide: true, timeout: 5_000, maxBuffer: 8_192, env: { SystemRoot: windows },
+        });
+      } catch { /* An unsupported filesystem can retain its default storage format. */ }
+      await currentStaging(staging);
+    }
     const downloads = join(staging, "downloads");
     if (ready) await cp(ready, downloads, { recursive: true, force: false, errorOnExist: true });
     else await mkdir(downloads, { mode: 0o700 });
