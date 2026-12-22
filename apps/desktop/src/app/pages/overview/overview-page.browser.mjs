@@ -560,6 +560,62 @@ test("desktop gives one loaded worker prominence and preserves its focused sessi
   assert.equal(await page.locator("praxis-overview").evaluate((node) => getComputedStyle(node).animationName), "none");
 });
 
+for (const width of [360, 1280]) {
+  test("same-name workers keep distinct visible and accessible session references at " + width, async t => {
+    const page = await openOverview(t, { width, height: 800 }, "overview-names-" + width, 0);
+    const next = projection(3);
+    const name = "Review package checks";
+    const [first, second, unique] = next.panes;
+    for (const [pane, fragment] of [[first, "aa"], [second, "bb"]]) {
+      pane.sessionName = name;
+      pane.session.id = "session_review_" + fragment + "012345";
+      pane.ticket = "DEMO-142";
+      pane.runtime = structuredClone(unique.runtime);
+    }
+    const refresh = async () => {
+      await updateProjection(page, next);
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    };
+    await refresh();
+    const panes = workers(page);
+    await panes.nth(2).waitFor();
+    const labels = await panes.evaluateAll(items => items.map(item => item.getAttribute("aria-label")));
+    assert.notEqual(labels[0], labels[1], "the two sessions had the same accessible name");
+    assert.equal(labels[2], unique.task.title);
+    for (const [index, fragment] of [[0, "aa012345"], [1, "bb012345"]]) {
+      const pane = panes.nth(index);
+      await pane.getByRole("heading", { name, exact: true }).waitFor();
+      await pane.getByText("DEMO-142", { exact: true }).waitFor();
+      const reference = "Session ending in " + fragment;
+      await pane.getByText(reference, { exact: true }).waitFor();
+      assert.equal(labels[index], name + ", " + reference);
+      await page.getByRole("button", { name: "Expand " + labels[index], exact: true }).waitFor();
+    }
+    assert.equal(await panes.nth(2).getByText(/Session ending in/).count(), 0);
+    await assertNoHorizontalOverflow(page);
+    await capture(page, "overview-same-name-" + width);
+    await page.getByRole("button", { name: "Expand " + labels[1], exact: true }).press("Enter");
+    const selected = page.getByRole("article", { name: labels[1], exact: true });
+    await selected.getByText(second.session.id, { exact: true }).waitFor();
+    await selected.getByText("Manager activity", { exact: true }).waitFor();
+    await selected.getByRole("button", { name: "Collapse " + labels[1], exact: true }).waitFor();
+    assert.equal(await panes.getByRole("button", { expanded: true }).count(), 1);
+    next.panes = [second, first, unique];
+    await refresh();
+    await panes.first().getByRole("button", { name: "Collapse " + labels[1], exact: true }).waitFor();
+    await panes.nth(1).getByRole("button", { name: "Expand " + labels[0], exact: true }).waitFor();
+    next.panes = [second, unique];
+    await refresh();
+    const collapse = panes.first().getByRole("button", { name: "Collapse " + name, exact: true });
+    await collapse.waitFor();
+    await panes.first().getByText(second.session.id, { exact: true }).waitFor();
+    assert.equal(await panes.getByText(/Session ending in/).count(), 0);
+    await collapse.press("Enter");
+    await panes.first().getByRole("button", { name: "Expand " + name, exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.overviewFixture.controls), []);
+  });
+}
+
 test("ten panes show bridge identities, status and explicit output states while manager activity moves and clears", async (t) => {
   const page = await openOverview(t, { width: 1280, height: 800 }, "overview-projection", 1);
   const panes = workers(page);

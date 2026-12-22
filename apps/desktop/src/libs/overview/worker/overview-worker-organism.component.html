@@ -1,11 +1,12 @@
 <article class="session-pane" [attr.data-session-id]="pane().session.id"
   [attr.data-worker-runtime]="pane().worker?.runtime"
-  [attr.data-highlighted]="pane().highlighted" [attr.aria-label]="sessionName()">
+  [attr.data-highlighted]="pane().highlighted" [attr.aria-label]="sessionLabel()">
   <header>
     @if (pane().ticket !== pane().task.id && pane().ticket !== sessionName()) {
       <p class="ticket">{{ pane().ticket }}</p>
     }
     <h2>{{ sessionName() }}</h2>
+    @if (sessionReference(); as reference) { <p class="ticket">{{ reference }}</p> }
     @if (pane().reason; as reason) {
       <p class="reason">{{ reason }}</p>
     }
@@ -24,7 +25,7 @@
     <span class="status" [attr.data-status]="status()" [attr.data-verification]="pane().worktree?.verification?.status">{{ statusLabel() }}</span>
     @if (pane().highlighted) { <span class="association">Manager activity</span> }
     <button praxisButton class="disclosure" type="button" [attr.aria-expanded]="expanded()"
-      [attr.aria-label]="(expanded() ? 'Collapse ' : 'Expand ') + sessionName()"
+      [attr.aria-label]="(expanded() ? 'Collapse ' : 'Expand ') + sessionLabel()"
       [attr.aria-controls]="'details-' + pane().session.id" (click)="toggle($event)">
       {{ expanded() ? "Collapse" : "Expand" }}
       <span class="chevron" aria-hidden="true"></span>
