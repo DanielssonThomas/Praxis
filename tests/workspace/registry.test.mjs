@@ -110,8 +110,24 @@ test("native desktop status admits an established existing checkout while first-
   t.after(() => new Promise((resolve) => gateway.close(resolve)));
   const gatewayOrigin = "http://127.0.0.1:" + gateway.address().port + "/p/praxis-manager";
   const preload = join(root, "enrollment-connection.mjs");
+  const slowCheck = join(root, "slow-checkout");
   await writeFile(preload, `
-    import { registerHooks } from "node:module";
+    import { registerHooks, syncBuiltinESMExports } from "node:module";
+    import { existsSync } from "node:fs";
+    import fs from "node:fs/promises";
+    import { setTimeout as delay } from "node:timers/promises";
+    const marker = ${JSON.stringify(join(root, "Existing", "project", ".git"))};
+    const slowCheck = ${JSON.stringify(slowCheck)};
+    const lstat = fs.lstat;
+    let wait;
+    fs.lstat = async (path, options) => {
+      if (path === marker && existsSync(slowCheck)) {
+        wait ??= delay(900).then(() => fs.writeFile(slowCheck, "observed"));
+        await wait;
+      }
+      return lstat(path, options);
+    };
+    syncBuiltinESMExports();
     process.env.PRAXIS_MANAGED_HOME = process.env.HOME;
     process.env.PRAXIS_HERMES_ORIGIN = ${JSON.stringify(gatewayOrigin)};
     process.env.PRAXIS_HERMES_API_KEY = "fixture-hermes";
@@ -167,9 +183,14 @@ test("native desktop status admits an established existing checkout while first-
   assert.deepEqual(recovery, {
     workspaceId: existing.id, state: "preparing", canRefresh: false, turnId: "previous-init", intent: "refresh",
   });
+  // A slow physical checkout can exceed Setup's quick probe while still fitting the health check.
+  await writeFile(slowCheck, "armed");
   const health = await host.health();
   assert.equal(health.status, 200);
-  assert.equal((await health.json()).checks.find(({ id }) => id === "repositories").state, "ready");
+  const checks = (await health.json()).checks;
+  assert.equal(await readFile(slowCheck, "utf8"), "observed");
+  assert.equal(checks.find(({ id }) => id === "repositories").state, "ready");
+  assert.equal(checks.find(({ id }) => id === "approvals").state, "ready");
 
   const select = async (id) => assert.equal((await host.request("/select", { id })).status, 200);
   await select(first.id);
@@ -180,6 +201,8 @@ test("native desktop status admits an established existing checkout while first-
   await rename(checkout, original);
   execFileSync("git", ["init", "--quiet", "--template=", checkout]);
   assert.equal(await pending(), true, "A replacement Git checkout cannot stand in for registered identity");
+  const changed = await (await host.health()).json();
+  assert.equal(changed.checks.find(({ id }) => id === "repositories").state, "unavailable");
   await rename(checkout, join(existing.root, "replacement-project"));
   await rename(original, checkout);
   assert.equal(await pending(), false);

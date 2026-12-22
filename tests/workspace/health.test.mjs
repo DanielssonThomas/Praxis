@@ -125,6 +125,24 @@ test("missing workspace proof is unavailable only for a selected workspace and r
   assert.equal(stats.saved, 1);
 });
 
+test("an expired workspace proof cannot report ready or be saved for another health check", async t => {
+  const { read, stats } = await workspaceProofFixture(t);
+  stats.id = "workspace_health";
+  stats.established = true;
+  const timeout = t.mock.method(AbortSignal, "timeout", () => AbortSignal.abort());
+  const expired = await read();
+  timeout.mock.restore();
+  assert.equal(expired.manager, "ready");
+  for (const id of ["workers", "repositories", "approvals", "worktrees"]) {
+    assert.equal(expired[id], "unavailable", id);
+  }
+  assert.equal(stats.saved, 0);
+  const fresh = await read();
+  assert.equal(fresh.workers, "ready");
+  assert.equal(fresh.approvals, "ready");
+  assert.equal(stats.saved, 1);
+});
+
 test("System health discards workspace evidence after switching away and back during another check", async t => {
   const { read, stats } = await workspaceProofFixture(t);
   stats.id = "workspace_health";

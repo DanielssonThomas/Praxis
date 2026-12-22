@@ -154,7 +154,7 @@ export function workspaceRoutesFromEnv(proveShared?: ProveSharedManagerReview) {
     return active.store.workspaces;
   }
 
-  async function establishedExistingWorkspace(registry: OperationalStore["workspaces"]) {
+  async function establishedExistingWorkspace(registry: OperationalStore["workspaces"], signal?: AbortSignal) {
     const { selected } = registry.snapshot();
     if (selected?.mode !== "existing" || selected.onboarding.discovery !== "ready") return;
     const { id, root } = selected;
@@ -163,7 +163,7 @@ export function workspaceRoutesFromEnv(proveShared?: ProveSharedManagerReview) {
     if (!rootAnchor) return;
     const checkouts = registry.repositoriesFor(id).flatMap(({ id: repositoryId, checkouts }) =>
       checkouts.map(({ id: checkoutId }) => ({ repositoryId, checkoutId })));
-    const deadline = AbortSignal.timeout(700);
+    const deadline = signal ?? AbortSignal.timeout(700);
     for (const { repositoryId, checkoutId } of checkouts.slice(0, registrationLimit)) {
       if (deadline.aborted) return;
       const checkout = registry.registeredCheckout(id, repositoryId, checkoutId);
@@ -506,8 +506,8 @@ export function workspaceRoutesFromEnv(proveShared?: ProveSharedManagerReview) {
   return {
     close: () => active?.store.close(), serve,
     desktopEnrollmentPending,
-    async desktopSelectedForManager() {
-      return await this.selectedForManager() ?? establishedExistingWorkspace(await loadRegistry());
+    async desktopSelectedForManager(signal?: AbortSignal) {
+      return await this.selectedForManager() ?? establishedExistingWorkspace(await loadRegistry(), signal);
     },
     enrollmentPending: async () => (await loadRegistry()).enrollmentPending(),
     selectedForManager, resetScope,
