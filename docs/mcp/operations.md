@@ -46,6 +46,8 @@ If Manager history disconnects, reopen Manager and read `manager/turn` again wit
 
 For `delegate`, use the registered checkout's full ref or commit hash for `base`. List files or directories such as `apps/desktop/src` in `ownedPaths` without trailing slashes. After a confirmed input refusal, correct the named field and keep the original submission ID. If the response was lost, inspect existing requests before changing any field.
 
+Praxis retries a temporarily interrupted local Git read once during preflight. If it reports `git_check_unavailable`, refresh Workers and verify that the same workspace and checkout are available before requesting work. A missing ref requires a valid local ref or commit. Preflight recovery never repeats an approval, submits a worker or changes a checkout.
+
 For `manager/delegation`, inspect `list`, `read_profile` and `telemetry` before changing anything. Use `select_profile` and `select_collaboration` for future work. A standalone `create` can require terminal and Git. A team plan uses `create_collaboration`, `request_collaboration_attempt` and `record_collaboration_entry`. A supported hold can use `request_resume` with reviewed guidance. A settled run may offer `retry_verification`. Review the original run before using `review_reporting` and `settle_reporting` to release only its reporting reservation.
 
 An `uncertain` Activity claim cannot be replayed. When Activity shows **No worker started**, `scope.workerNotSubmitted: true` confirms the same workspace and approved checkout. An interrupted dependency installation needs a check for remaining processes. Keep the checkout and temporary files. A failed pre-assignment application check requires confirmed cleanup. Follow `scope.attemptDetail` and fix the prerequisite before requesting a fresh checkout with a new approval. If the flag is absent, check the original request, telemetry and any native run. A missing receipt alone cannot establish what happened.
@@ -57,6 +59,8 @@ Three host paths have separate handling. Activity exposes `host:activity/operati
 ### Scoped service
 
 For Manager supervision, read both `active` and `history`. Follow `nextOffset` even after an empty page. The newest request comes first in `requestOrder`, which includes both approved requests awaiting checkout confirmation in `admissions` and retained assignments in `workers`. Match the request ID before using the session ID. Refresh from the first page when assignments change and deduplicate by request ID. A title can be shared by several attempts.
+
+During checkout preparation, read the worker's `nextAction` or inspect the original request. The latest recorded step can identify the download check, dependency installation, browser checks, waiting for an application slot or checking the running application. **No submission yet** means the worker has not started. If the current step is unconfirmed, wait and refresh the same request. A delay by itself does not authorize another submission.
 
 If the installation or browser step times out with an unverified process family, leave the retained checkout and temporary files in place. Check for remaining processes and confirm the worker was never submitted before requesting a new checkout and approval. A generic interruption by itself cannot confirm a timeout.
 

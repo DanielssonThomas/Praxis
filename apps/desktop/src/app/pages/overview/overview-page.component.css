@@ -54,6 +54,27 @@ p:empty { margin: 0; }
   font-size: 0.875rem;
 }
 
+.paging form {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.paging input {
+  width: 4.5ch;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--muted);
+  border-radius: 0.45rem;
+  padding: 0.35rem 0.45rem;
+}
+
+.paging input[aria-invalid="true"] { border-color: var(--attention); }
+.paging [role="alert"] { flex-basis: 100%; color: var(--attention); }
+
 @media (max-width: 42rem) {
   .paging { flex-basis: 100%; }
 }

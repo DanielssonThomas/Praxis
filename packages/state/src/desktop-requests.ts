@@ -157,7 +157,15 @@ export class DesktopRequests {
       const pending = () => this.db.prepare(`SELECT id, payload FROM desktop_request WHERE workspace=?
         AND json_extract(payload,'$.status') IN ('pending','running') ORDER BY updated,id LIMIT 26`).all(scope)
         .map(row => read(row.id, row.payload)).filter(row => row.status === "pending" || row.status === "running");
-      if (data.kind === "list") return { kind: "ok", value: { items: pending().map(publicReceipt) } };
+      if (data.kind === "list") {
+        // Only the native review list can identify the client behind a request.
+        const items = pending().map(row => {
+          const requester = row.actor !== "operator" && row.workspaceId && row.grantVersion
+            ? this.clients.desktopRequester(row.workspaceId, row.actor, row.grantVersion) : undefined;
+          return { ...publicReceipt(row), ...(requester && { requester }) };
+        });
+        return { kind: "ok", value: { items } };
+      }
       if (data.workspaceId !== workspaceId) return { kind: "conflict" };
       if (!fromDesktop && !this.permitted(workspaceId, actor, grantVersion, data.action)) return { kind: "denied" };
       if (!workspaceId && Object.hasOwn(accessOutcomes, data.action) && data.action !== "pick_workspace_root")

@@ -60,6 +60,7 @@ function installFixture({ initial, readOnly, pages }) {
         case "read_overview": {
           const page = args?.request?.page ?? 1;
           fixture.readPages.push(page);
+          if (fixture.denyPage === page) throw { code: "denied", message: "The selected workspace changed." };
           const view = args?.request?.view;
           const response = fixture.pages?.[view]?.[page] ?? fixture.pages?.[page] ?? fixture.projection;
           if (fixture.holdPage === page) {
@@ -631,6 +632,117 @@ test("360-pixel Overview keeps panes, scoped controls and command bar operable",
   assert.ok(focused.y >= workspace.y && focused.y + focused.height <= workspace.y + workspace.height,
     "the keyboard-focused disclosure stays visible when a scrolled pane expands");
   await capture(page, "overview-narrow-tenth-expanded");
+});
+
+function jumpPages() {
+  const counts = { active: 0, attention: 76, history: 106 };
+  const page = number => ({ ...projection(1), counts, page: { number, count: 8 } });
+  const result = { active: { 1: { ...projection(0), counts } }, attention: { 1: page(1), 7: page(7) } };
+  result.attention[7].panes[0].runtime.snapshot.status = "failed";
+  result.attention[7].panes[0].task.title = "Review the interrupted checkout";
+  return result;
+}
+
+test("Overview jumps to a known page in one read and keeps keyboard focus", async t => {
+  const page = await openOverview(t, { width: 360, height: 620 }, "overview-jump", 0, jumpPages());
+  await page.getByRole("button", { name: /Needs attention 76/ }).click();
+  const pager = page.getByRole("navigation", { name: "Overview pages" });
+  const field = pager.getByRole("textbox", { name: "Go to page" });
+  await pager.getByText("Page 1 of 8").waitFor();
+  assert.equal(await field.count(), 1);
+  await field.fill("7");
+  await page.evaluate(() => {
+    const fixture = window.overviewFixture;
+    fixture.readPages = [];
+    fixture.holdPage = 7;
+  });
+  await field.press("Enter");
+  await page.waitForFunction(() => typeof window.overviewFixture.releaseRead === "function");
+  await pager.getByText(/Loading page 7/).waitFor();
+  await field.press("Enter");
+  assert.deepEqual(await page.evaluate(() => window.overviewFixture.readPages.filter(p => p !== 1)), [7]);
+  await page.evaluate(() => window.overviewFixture.releaseRead());
+  await pager.getByText("Page 7 of 8").waitFor();
+  await page.getByText("Review the interrupted checkout").waitFor();
+  assert.equal(await field.evaluate(node => node === document.activeElement), true);
+  assert.equal(await field.inputValue(), "");
+  assert.equal(await pager.locator("[aria-live]").innerText(), "Page 7 of 8");
+  await assertNoHorizontalOverflow(page);
+  await capture(page, "overview-jump-360");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await assertNoHorizontalOverflow(page);
+  await capture(page, "overview-jump-wide");
+  await field.fill("1");
+  await pager.getByRole("button", { name: "Go", exact: true }).click();
+  await pager.getByText("Page 1 of 8").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.overviewFixture.controls), []);
+});
+
+test("Overview jump rejects invalid, partial and changed pages without a stray request", async t => {
+  const page = await openOverview(t, { width: 360, height: 620 }, "overview-jump-invalid", 0, jumpPages());
+  await page.getByRole("button", { name: /Needs attention 76/ }).click();
+  await page.getByText("Page 1 of 8").waitFor();
+  const field = page.getByRole("textbox", { name: "Go to page" });
+  assert.equal(await field.count(), 1);
+  for (const invalid of ["0", "7.5", "2e0", "9", ""]) {
+    await field.fill(invalid);
+    await field.press("Enter");
+    await page.getByText("Enter a page from 1 to 8.").waitFor();
+    assert.equal(await field.getAttribute("aria-invalid"), "true");
+  }
+  await capture(page, "overview-jump-invalid");
+  await field.fill("7");
+  await page.evaluate(() => {
+    const { attention } = window.overviewFixture.pages;
+    attention[1] = { ...attention[1], page: { number: 1, count: 6 }, counts: { ...attention[1].counts, attention: 56 } };
+  });
+  await page.getByText("Page 1 of 6").waitFor();
+  await field.press("Enter");
+  await page.getByText("Enter a page from 1 to 6.").waitFor();
+  await page.evaluate(() => {
+    const { attention } = window.overviewFixture.pages;
+    attention[1] = { ...attention[1], sources: { codex: "unavailable", worktrees: "available",
+      observedAt: "2026-12-15T10:00:00Z" } };
+  });
+  await page.getByText("Page 1 · partial results").waitFor();
+  assert.equal(await field.count(), 0);
+  assert.equal(await page.getByText(/Enter a page/).count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.overviewFixture.readPages.filter(p => p !== 1)), []);
+});
+
+test("Overview jump clears the view after the selected workspace is refused", async t => {
+  const page = await openOverview(t, { width: 900, height: 740 }, "overview-jump-workspace", 0, jumpPages());
+  await page.getByRole("button", { name: /Needs attention 76/ }).click();
+  await page.getByText("Page 1 of 8").waitFor();
+  await page.evaluate(() => { window.overviewFixture.denyPage = 7; });
+  const field = page.getByRole("textbox", { name: "Go to page" });
+  await field.fill("7");
+  await field.press("Enter");
+  await page.getByText("The selected workspace changed.").waitFor();
+  assert.equal(await field.count(), 0);
+  assert.equal(await workers(page).count(), 0);
+  assert.equal(await page.getByText("Review the interrupted checkout").count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.overviewFixture.controls), []);
+});
+
+test("Overview jump ignores a late page after the operator locks the view", async t => {
+  const page = await openOverview(t, { width: 900, height: 740 }, "overview-jump-lock", 0, jumpPages());
+  await page.getByRole("button", { name: /Needs attention 76/ }).click();
+  await page.getByText("Page 1 of 8").waitFor();
+  const field = page.getByRole("textbox", { name: "Go to page" });
+  assert.equal(await field.count(), 1);
+  await page.evaluate(() => { window.overviewFixture.holdPage = 7; });
+  await field.fill("7");
+  await field.press("Enter");
+  await page.waitForFunction(() => typeof window.overviewFixture.releaseRead === "function");
+  await page.getByRole("button", { name: "Lock overview" }).click();
+  await page.evaluate(async () => {
+    window.overviewFixture.releaseRead();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await field.count(), 0);
+  assert.equal(await workers(page).count(), 0);
+  assert.equal(await page.getByText("Review the interrupted checkout").count(), 0);
 });
 
 test("Overview pages keep the eleventh worker reachable and discard a late first-page poll", async (t) => {

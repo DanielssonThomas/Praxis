@@ -12,7 +12,7 @@ const views = {
 };
 const disposableToken = "disposable-workspace-fixture";
 
-function installWorkspaceAccess({ connection, managed, acceptManaged, disposableToken, recoveringStartup = false, initialWorkspaceUnavailable = false, dispatcherTransfer = false }) {
+function installWorkspaceAccess({ connection, managed, acceptManaged, disposableToken, recoveringStartup = false, initialWorkspaceUnavailable = false, dispatcherTransfer = false, paging = false }) {
   const model = "fixture-local-model";
   const authorized = new Set();
   const calls = [];
@@ -31,6 +31,16 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
   let workspaceReadFailures = 0;
   let observedWorkspace = false;
   let overviewReadFailure;
+  const overviewPages = [];
+  let refusePage = 0;
+  let holdPage = false;
+  let releasePage;
+  let stalePage;
+  const overviewProjection = (view, number, stale = false) => ({
+    panes: [], page: { number, count: view === "attention" ? 2 : 1 },
+    counts: { active: 0, attention: stale ? 999 : 16, history: 3 },
+    association: { available: true, reason: null },
+  });
   let statusChecks = 0;
   let enrollmentPending = false;
   let diagnosticsCalls = 0;
@@ -56,6 +66,15 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
     releaseWorkspaceRead() { deferredWorkspace?.resolve(); },
     failNextWorkspaceRead() { temporaryWorkspaceFailure = true; },
     failNextOverviewRead(code) { overviewReadFailure = code; },
+    overviewPages,
+    failNavigation(times = 1) { refusePage = times; },
+    holdNavigation() { holdPage = true; },
+    get waitingForPage() { return Boolean(releasePage); },
+    releaseNavigation(stale = false) {
+      stalePage = stale;
+      releasePage?.();
+      releasePage = undefined;
+    },
     get waitingForWorkspace() { return waitingForWorkspace; },
     get workspaceReadFailures() { return workspaceReadFailures; },
     get observedWorkspace() { return observedWorkspace; },
@@ -176,7 +195,24 @@ function installWorkspaceAccess({ connection, managed, acceptManaged, disposable
         throw { code: verb === "unlock" ? "denied" : "locked", message: "The fixture did not authorize access." };
       }
       switch (scope) {
-        case "overview": return { panes: [], page: { number: 1, count: 1 }, association: { available: true, reason: null } };
+        case "overview": {
+          if (!paging) return { panes: [], page: { number: 1, count: 1 }, association: { available: true, reason: null } };
+          const view = args?.request?.view ?? "active";
+          const number = args?.request?.page ?? 1;
+          overviewPages.push({ view, number, verb });
+          if (verb === "read" && view === "attention") {
+            if (refusePage > 0) {
+              refusePage--;
+              throw { code: "unavailable", message: "The Overview read failed." };
+            }
+            if (holdPage) {
+              holdPage = false;
+              await new Promise(resolve => { releasePage = resolve; });
+              return overviewProjection(view, number, stalePage);
+            }
+          }
+          return overviewProjection(view, number);
+        }
         case "kanban": return { tasks: [], provider: { available: true } };
         case "reports": return { days: args?.request?.days ?? args.days, preferences: settings.reports, buckets: [] };
         case "activity": return [];
@@ -413,6 +449,180 @@ test("losing verified managed access removes already rendered protected content"
   await content(page, "Activity").waitFor({ state: "hidden" });
   await form(page, "Overview").getByLabel("Operator token").waitFor();
   await form(page, "Activity").getByLabel("Operator token").waitFor();
+});
+
+async function pagingOverview(t, name) {
+  const page = await start(t, "overview-navigation-" + name, "#/overview", { paging: true });
+  const button = page.getByRole("button", { name: /Needs attention 16/ });
+  await button.waitFor();
+  await page.waitForFunction(() => window.workspaceFixture.observedWorkspace && window.workspaceFixture.statusChecks > 1);
+  return { page, button };
+}
+
+for (const target of [1, 2]) test("Overview navigation resumes the same managed selection on page " + target, async t => {
+  const { page, button } = await pagingOverview(t, "resume-" + target);
+  if (target === 2) {
+    await button.click();
+    await page.getByText("Page 1 of 2").waitFor();
+  }
+  await page.evaluate(() => window.workspaceFixture.holdNavigation());
+  await (target === 1 ? button : page.getByRole("button", { name: "Next", exact: true })).click();
+  await page.waitForFunction(() => window.workspaceFixture.waitingForPage);
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor();
+  assert.equal(await button.count(), 0);
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+  await page.getByText("Page " + target + " of 2").waitFor({ timeout: 5000 });
+  assert.equal(await button.getAttribute("aria-pressed"), "true");
+  await page.evaluate(async () => {
+    window.workspaceFixture.releaseNavigation(true);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await button.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByText(/Needs attention 999/).count(), 0);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.calls.filter(
+    x => x.scope === "overview" && !["read", "unlock"].includes(x.verb)).length), 0);
+  if (target === 2) await capture(page, "overview-resumed-page");
+});
+
+test("Overview navigation repeats a lost page read once while the same workspace is verified", async t => {
+  const { page, button } = await pagingOverview(t, "short-loss");
+  await page.evaluate(() => window.workspaceFixture.failNavigation());
+  await button.click();
+  await page.getByText("Page 1 of 2").waitFor({ timeout: 4000 });
+  assert.equal(await button.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.evaluate(() => window.workspaceFixture.overviewPages.filter(p => p.view === "attention").length), 2);
+});
+
+test("Overview navigation explains persistent loss and never loops on a missing page", async t => {
+  const { page, button } = await pagingOverview(t, "persistent-loss");
+  await page.evaluate(() => window.workspaceFixture.failNavigation(20));
+  await button.click();
+  await page.getByText(/could not load.*Overview.*System health/i).waitFor({ timeout: 4000 });
+  await form(page, "Overview").waitFor();
+  assert.equal(await button.count(), 0);
+  const checks = await page.evaluate(() => window.workspaceFixture.statusChecks);
+  await page.waitForFunction(n => window.workspaceFixture.statusChecks >= n + 4, checks);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.overviewPages.filter(p => p.view === "attention").length), 2);
+  await capture(page, "overview-page-lost");
+  const health = page.getByRole("link", { name: "Open System health" });
+  await health.waitFor({ timeout: 2000 });
+  await health.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForURL(/#\/health$/);
+});
+
+for (const when of ["before", "during"]) test("Overview navigation checks workspace " + when + " read recovery", async t => {
+  const { page, button } = await pagingOverview(t, "changed-" + when);
+  await page.evaluate(when => {
+    const f = window.workspaceFixture;
+    f.failNavigation();
+    if (when === "before") f.restoreManagerConnection("workspace_other");
+    else f.holdNavigation();
+  }, when);
+  await button.click();
+  if (when === "during") {
+    await page.waitForFunction(() => window.workspaceFixture.waitingForPage, undefined, { timeout: 4000 });
+    await page.getByText("Checking the selected workspace before reloading Overview…", { exact: true }).waitFor({ timeout: 3000 });
+    assert.equal(await button.count(), 0);
+    await page.evaluate(() => {
+      window.workspaceFixture.restoreManagerConnection("workspace_other");
+      window.workspaceFixture.releaseNavigation(true);
+    });
+  }
+  await page.getByText(/could not verify.*workspace.*reopen Overview/i).waitFor({ timeout: 4000 });
+  assert.equal(await page.getByText(/Needs attention/).count(), 0);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.overviewPages.filter(p => p.view === "attention").length),
+    when === "before" ? 1 : 2);
+});
+
+test("Overview navigation keeps the page when host polling notices a disconnect after the page arrives", async t => {
+  const { page, button } = await pagingOverview(t, "settled");
+  await button.click();
+  await page.getByText("Page 1 of 2").waitFor();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByText("Page 2 of 2").waitFor();
+  await page.evaluate(() => window.workspaceFixture.disconnectManager());
+  await page.getByText("Reconnecting to the Hermes Manager…", { exact: true }).waitFor();
+  assert.equal(await button.count(), 0);
+  await page.evaluate(() => window.workspaceFixture.restoreManagerConnection());
+  await page.getByText("Page 2 of 2").waitFor({ timeout: 5000 });
+  assert.equal(await button.getAttribute("aria-pressed"), "true");
+});
+
+test("Overview navigation forgets an abandoned request on a different route", async t => {
+  const { page, button } = await pagingOverview(t, "abandoned");
+  await page.evaluate(() => window.workspaceFixture.holdNavigation());
+  await button.click();
+  await page.waitForFunction(() => window.workspaceFixture.waitingForPage);
+  await navigate(page, "Kanban", true);
+  await content(page, "Kanban").waitFor();
+  await page.waitForURL(/#\/kanban$/);
+  await page.evaluate(async () => {
+    window.workspaceFixture.releaseNavigation(true);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await navigate(page, "Overview");
+  await page.getByRole("button", { name: /Active 0/ }).waitFor({ timeout: 3000 });
+  assert.equal(await page.getByText(/Needs attention 999/).count(), 0);
+  assert.equal(await button.getAttribute("aria-pressed"), "false");
+});
+
+test("Overview navigation discards a pending page when explicitly locked", async t => {
+  const { page, button } = await pagingOverview(t, "locked");
+  await page.evaluate(() => window.workspaceFixture.holdNavigation());
+  await button.click();
+  await page.waitForFunction(() => window.workspaceFixture.waitingForPage);
+  await page.getByRole("button", { name: "Lock overview", exact: true }).click();
+  await page.getByText("Overview locked.", { exact: true }).waitFor();
+  await page.evaluate(() => window.workspaceFixture.releaseNavigation(true));
+  await form(page, "Overview").getByRole("button", { name: "Open overview" }).click();
+  await page.getByRole("button", { name: /Active 0/ }).waitFor({ timeout: 3000 });
+  assert.equal(await button.getAttribute("aria-pressed"), "false");
+  assert.equal(await page.evaluate(() => window.workspaceFixture.overviewPages.filter(p => p.view === "attention").length), 1);
+});
+
+for (const failure of ["unavailable", "denied", "setup_required"]) test("Overview navigation refuses to resume after " + failure, async t => {
+  const { page, button } = await pagingOverview(t, "refused-" + failure);
+  await page.evaluate(kind => {
+    const f = window.workspaceFixture;
+    if (kind === "unavailable") {
+      f.failNavigation();
+      f.failNextWorkspaceRead();
+    } else f.failNextOverviewRead(kind);
+  }, failure);
+  await button.click();
+  await page.getByText(failure === "unavailable" ? /could not verify.*workspace.*reopen Overview/i : "The Overview read failed.").waitFor({ timeout: 3000 });
+  assert.equal(await button.count(), 0);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.overviewPages.filter(p => p.view === "attention").length),
+    failure === "unavailable" ? 1 : 0);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.overviewPages.filter(p => p.verb === "unlock").length), 1);
+});
+
+test("Overview navigation distinguishes loss of device access from a host outage", async t => {
+  const { page, button } = await pagingOverview(t, "operator-loss");
+  await page.evaluate(() => window.workspaceFixture.holdNavigation());
+  await button.click();
+  await page.waitForFunction(() => window.workspaceFixture.waitingForPage);
+  await page.evaluate(() => window.workspaceFixture.removeManagedAccess());
+  await form(page, "Overview").getByLabel("Operator token").waitFor();
+  await page.getByText(/automatic Overview access.*System health/i).waitFor({ timeout: 4000 });
+  await page.evaluate(() => window.workspaceFixture.releaseNavigation(true));
+  assert.equal(await page.getByText(/Needs attention/).count(), 0);
+  await capture(page, "overview-operator-lost");
+});
+
+test("Overview navigation never automatically reopens a manually authorized view", async t => {
+  const page = await start(t, "overview-navigation-manual", "#/overview", { paging: true, managed: false });
+  const unlock = form(page, "Overview");
+  await unlock.getByLabel("Operator token").fill(disposableToken);
+  await unlock.getByRole("button", { name: "Open overview" }).click();
+  await page.evaluate(() => window.workspaceFixture.failNavigation());
+  await page.getByRole("button", { name: /Needs attention 16/ }).click();
+  await page.getByText("The Overview read failed.", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.workspaceFixture.overviewPages.filter(p => p.view === "attention").length), 1);
+  assert.equal(await page.evaluate(() => window.workspaceFixture.calls.some(
+    x => x.scope === "overview" && x.credentialKind === "device")), false);
 });
 
 test("Overview holds its route and automatically reopens the same workspace after Manager returns", async (t) => {
