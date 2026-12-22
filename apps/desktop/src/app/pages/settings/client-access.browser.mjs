@@ -258,6 +258,51 @@ for (const reason of ["missing", "scope", "workspace", "requested again", "stale
   });
 }
 
+for (const resolved of [false, true]) {
+  test("losing managed access hides a " + (resolved ? "pairing receipt" : "pending review") + " during refresh", async t => {
+    const page = await start(t, wide, "mcp-pair-lost-" + resolved, { existing: true });
+    await page.getByRole("button", { name: "Manage workspaces", exact: true }).click();
+    await page.getByRole("combobox", { name: "Active workspace" }).waitFor();
+    await page.evaluate(() => {
+      Object.assign(window.state.clients[0], { status: "pending", permissions: [], version: 3 });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "Grant access" }).waitFor();
+    if (resolved) {
+      await page.evaluate(() => {
+        Object.assign(window.state.clients[0], { status: "revoked", version: 4 });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await dialog.getByText(/access is revoked/i).waitFor();
+    }
+    await page.evaluate(() => {
+      const bridge = window.__TAURI_INTERNALS__;
+      const invoke = bridge.invoke.bind(bridge);
+      bridge.invoke = async (command, args) => {
+        const response = await invoke(command, args);
+        if (command === "host_status" && window.releasePairing) response.deviceOperator = false;
+        if (command === "review_mcp_clients" && args.operation.kind === "list") {
+          await new Promise(resolve => { window.releasePairing = resolve; });
+        }
+        return response;
+      };
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.waitForFunction(() => !!window.releasePairing);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.locator("praxis-workspace-preferences").getByText(/registry is unavailable/i).waitFor();
+    const before = await page.locator("praxis-client-access").innerText();
+    await page.evaluate(() => window.releasePairing());
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const after = await page.locator("praxis-client-access").innerText();
+    for (const text of [before, after]) {
+      assert.doesNotMatch(text, /Planner|914dcde1|access is revoked|Grant access|Praxis test/i);
+    }
+    assert.equal(await page.evaluate(() => window.state.decisions.length), 0);
+  });
+}
+
 test("reconnect stays quiet and a stale grant requires a fresh review", async t => {
   const page = await start(t, wide, "mcp-stale", { existing: true, conflict: true });
   await page.getByRole("button", { name: "Manage MCP connections" }).click();

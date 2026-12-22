@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from "@angular/core";
+import { effect, Injectable, inject, signal, untracked } from "@angular/core";
 import type { McpClient, McpClientGrant } from "../../generated/desktop-ipc";
 import { DesktopBridge } from "./desktop-bridge.service";
 import { WorkspaceOperatorService } from "./workspace-operator.service";
@@ -22,7 +22,19 @@ export class ClientPermissions {
   readonly saving = signal(false);
   readonly message = signal("");
   readonly receipt = signal("");
-  readonly access = this.operator.workspaceAccessRevision.asReadonly();
+  private readonly access = this.operator.workspaceAccessRevision.asReadonly();
+
+  constructor() {
+    let access = this.access();
+    effect(() => {
+      // The scope can become managed after the first refresh. Observe the
+      // connection even when canRead previously short-circuited on that scope.
+      this.operator.managedReady();
+      const current = this.access();
+      if (current !== access || !this.operator.canRead("workspaces")) untracked(() => this.reset());
+      access = current;
+    });
+  }
 
   open(): void {
     this.resolved.set(null);
