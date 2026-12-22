@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs, { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -196,6 +196,46 @@ test("cross-volume Windows browser transfer falls back to copying only the verif
     assert.equal(copies.length, 2);
     assert.deepEqual(copies[1], [copies[0][1], target.target]);
   } finally { fs.rename = original; syncBuiltinESMExports(); }
+});
+
+test("a swapped browser destination cannot receive the final compatibility receipt", async t => {
+  const { checkout } = await setup(t);
+  const target = await checkout("swapped");
+  const { existsSync } = await import("node:fs");
+  let replaced = false;
+  const authorize = async () => {
+    if (replaced || !existsSync(target.target)) return;
+    await fs.rename(target.target, target.target + "-original");
+    await mkdir(target.target);
+    replaced = true;
+  };
+  assert.equal(await target.invoke(authorize), false);
+  assert.ok(replaced);
+  assert.deepEqual(await readdir(target.target), []);
+  assert.equal(await target.qualified(), undefined);
+  assert.deepEqual(await readdir(target.target + "-original"), ["fixture.exe"]);
+});
+
+test("a deadline crossed during cold publication cannot qualify a late checkout", async t => {
+  const { checkout } = await setup(t);
+  const target = await checkout("slow-publication");
+  await writeFile(join(target.path, "node_modules", "playwright-core", "browsers.json"),
+    JSON.stringify({ browsers: [{ name: "chromium", revision: "1001" }] }));
+  let published = false;
+  const rename = fs.rename;
+  fs.rename = async (from, to) => {
+    await rename(from, to);
+    if (basename(to).startsWith("complete-")) published = true;
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(target.invoke(undefined, () => {
+      if (published) throw Error("deadline at publication");
+      return 10_000;
+    }), /deadline at publication/);
+    assert.ok(published);
+    assert.equal(await target.qualified(), undefined);
+  } finally { fs.rename = rename; syncBuiltinESMExports(); }
 });
 
 test("a deadline crossed while writing a browser receipt cannot leave the failed copy qualified", async t => {

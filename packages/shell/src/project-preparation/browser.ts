@@ -65,7 +65,8 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
   const plan = await browserPlan(checkout, browsers, headlessChromium);
   if (!plan) return false;
   const { cli, key, included } = plan;
-  return withDownloadStore(workspaceCache, key, async (downloads, _staging, mode) => {
+  const target = join(checkout, workerBrowserDirectory);
+  const installed = await withDownloadStore(workspaceCache, key, async (downloads, _staging, mode) => {
     const privateCopy = process.platform === "win32" && mode === "warm";
     const anchor = privateCopy ? await gitDirectoryAnchor(downloads) : null;
     if (privateCopy && !anchor) return false;
@@ -80,7 +81,6 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
     await authorize();
     if (anchor && await gitDirectoryAnchor(downloads) !== anchor) return false;
     await validateCacheTree(downloads, { entries: 0, privateFiles: privateCopy });
-    const target = join(checkout, workerBrowserDirectory);
     try { await lstat(target); return false; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     // The warm cache already produced an isolated copy. On Windows a directory
@@ -98,17 +98,27 @@ export async function prepareBrowsers(checkout: string, workspaceCache: string, 
       }
     }
     if (!moved) await cp(downloads, target, { recursive: true, force: false, errorOnExist: true });
-    if (await realpath(target) !== target || (moved && await gitDirectoryAnchor(target) !== anchor)) return false;
+    const identity = await gitDirectoryAnchor(target);
+    if (!identity || await realpath(target) !== target || (moved && identity !== anchor)) return false;
     budget();
-    const receipt = await open(join(target, browserReceipt), "wx");
-    try {
-      await receipt.writeFile(key);
-      budget();
-    } catch (error) {
-      // Invalidate only the file we just created, even if its path has since changed.
-      await receipt.truncate(0);
-      throw error;
-    } finally { await receipt.close(); }
-    return true;
-  }, { publish: (completed) => completed, waitMs: budget(45_000) });
+    return identity;
+  }, { publish: Boolean, waitMs: budget(45_000) });
+  if (!installed) return false;
+  // Publishing a cold cache entry can take the rest of the preparation window.
+  // Leave the checkout unqualified until publication and cleanup have finished.
+  budget();
+  await authorize();
+  await rejectRedirects(target);
+  if (await realpath(target) !== target || await gitDirectoryAnchor(target) !== installed) return false;
+  budget();
+  const receipt = await open(join(target, browserReceipt), "wx");
+  try {
+    await receipt.writeFile(key);
+    budget();
+  } catch (error) {
+    // Invalidate only the file we just created, even if its path has since changed.
+    await receipt.truncate(0);
+    throw error;
+  } finally { await receipt.close(); }
+  return true;
 }
