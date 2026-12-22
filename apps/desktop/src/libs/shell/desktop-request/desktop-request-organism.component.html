@@ -45,6 +45,9 @@
       {{ review.message() || "Waiting for the desktop result…" }}
     </span>
     <button type="button" (click)="review.refresh(true)">{{ review.queueOffline() ? "Retry request check" : "Refresh" }}</button>
+    @if (showHealth()) {
+      <button type="button" [disabled]="disabled() || review.busy()" (click)="openHealth()">Open System health</button>
+    }
     @if (review.previous() && review.pending().length) {
       <button type="button" [disabled]="review.busy() || disabled()" (click)="$event.detail < 2 && review.reviewNext()">Review next request</button>
     } @else {
