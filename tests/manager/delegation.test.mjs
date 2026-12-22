@@ -130,6 +130,7 @@ async function fixture(t, { service = HermesWorktreeService, legacy = false, pro
     activity: () => approvals.list(), retryVerification: (requestId, workspaceId, runId) => runtime.retryVerification(requestId, workspaceId, runId),
     requestResume: (input, verify) => runtime.requestResume(input, verify),
     pairedStop: (input, paired) => runtime.requestPairedStop(input, paired),
+    pairedStopStatus: record => runtime.pairedStopStatus(record),
     questions: (input, verify, paired) => runtime.operatorQuestions(input, verify, paired),
     reviewHeldTicket: (workspaceId, selection) => runtime.reviewHeldTicket(workspaceId, selection) });
   const approvals = new ApprovalService({ store, loadGrants: async () => grants, runtime: {}, taskDelegation: runtime });
@@ -865,10 +866,11 @@ async function pairedStop(t, allowance = 2, held = false) {
   if (!held) f.board.intakeBoard = "a".repeat(64);
   const board = join(record.source.workspaceRoot, "stop.fixture");
   await writeFile(board, "Native board");
-  let activeRunId = "41", count = 0, receipt, generation = 2;
+  let activeRunId = "41", count = 0, receipt, generation = 2, finalStatus = "done";
   const scope = () => ({ board, card, claim: "a".repeat(64), epoch: 1, generation, identity: "c".repeat(64), run: 41 });
   f.board.observePreparedWorktrees = () => new Map([[record.id, {
-    taskId: card, status: activeRunId ? "running" : "done", runId: activeRunId ?? "41", activeRunId,
+    taskId: card, status: activeRunId ? "running" : finalStatus, runId: activeRunId ?? "41", activeRunId,
+    ...(!activeRunId && finalStatus === "blocked" && { outcome: "failed", summary: "Stop confirmed. The worker exited." }),
     workerSettled: !activeRunId, release: false,
   }]]);
   f.board.triageOwner = {
@@ -887,6 +889,7 @@ async function pairedStop(t, allowance = 2, held = false) {
       return receipt?.operation === admission.operation ? receipt : { unavailable: true };
     },
   };
+  f.board.observePreparedWorktree = async () => f.board.observePreparedWorktrees().get(record.id);
   const submit = { kind: "request_stop", requestId, runId: "41", submissionId: randomUUID() };
   const prepare = async () => {
     const receipt = await owner.send(submit);
@@ -896,8 +899,72 @@ async function pairedStop(t, allowance = 2, held = false) {
     return { kind: "decide", requestId: receipt.requestId, approvalId: review.approvalId, decision: "approve" };
   };
   return { f, owner, reviewer, submit, record, prepare, stops: () => count, replace: run => { activeRunId = run; },
-    change: () => { generation++; }, settle: state => { receipt.state = state; activeRunId = undefined; } };
+    change: () => { generation++; }, settle: (state, status = "done") => { receipt.state = state; activeRunId = undefined; finalStatus = status; } };
 }
+
+test("paired assignment follow directs confirmed stops to the checkout after reconnect", async t => {
+  const { f, owner, reviewer, submit, prepare, settle } = await pairedStop(t);
+  const decision = await prepare();
+  await reviewer.send(decision);
+  settle("confirmed", "blocked");
+  assert.equal((await owner.send({ kind: "follow", requestId: decision.requestId })).outcome, "confirmed");
+  await owner.connect();
+  const stopped = await owner.send({ kind: "follow", requestId: submit.requestId });
+  assert.equal(stopped.runId, "41");
+  assert.equal(stopped.stage, "blocked");
+  assert.match(stopped.nextAction, /stop confirmed/i);
+  assert.match(stopped.nextAction, /review.*checkout/i);
+  assert.doesNotMatch(stopped.nextAction, /question|failure|retry/i);
+  assert.ok(!JSON.stringify(stopped).includes(decision.requestId));
+  f.board.intakeBoard = "b".repeat(64);
+  const changed = await owner.send({ kind: "follow", requestId: submit.requestId });
+  assert.doesNotMatch(changed.nextAction, /stop confirmed/i);
+});
+
+test("paired assignment follow distinguishes a reviewed stop from an ordinary blocker", async t => {
+  const { owner, reviewer, submit, prepare, settle, replace, stops } = await pairedStop(t);
+  const assignment = () => owner.send({ kind: "follow", requestId: submit.requestId });
+  const decision = await prepare();
+  await reviewer.send(decision);
+  assert.equal((await owner.send({ kind: "follow", requestId: decision.requestId })).outcome, "stopping");
+  const pending = await assignment();
+  assert.equal(pending.stage, "running");
+  assert.match(pending.nextAction, /stop review/i);
+  assert.doesNotMatch(pending.nextAction, /exit confirmed|worker exited/i);
+  settle("confirmed", "blocked");
+  assert.equal((await owner.send({ kind: "follow", requestId: decision.requestId })).outcome, "confirmed");
+  assert.match((await assignment()).nextAction, /stop confirmed/i);
+  replace("42");
+  const next = await assignment();
+  assert.equal(next.runId, "42");
+  assert.doesNotMatch(next.nextAction, /stop review|stop confirmed/i);
+  assert.equal(stops(), 1);
+});
+
+test("paired assignment follow cannot turn worker text or a superseded stop into a confirmed exit", async t => {
+  const { owner, reviewer, submit, prepare, settle, stops } = await pairedStop(t);
+  const decision = await prepare();
+  await reviewer.send(decision);
+  settle("superseded", "blocked");
+  assert.equal((await owner.send({ kind: "follow", requestId: decision.requestId })).outcome, "superseded");
+  const blocked = await owner.send({ kind: "follow", requestId: submit.requestId });
+  assert.equal(blocked.stage, "blocked");
+  assert.match(blocked.nextAction, /question or failure/i);
+  assert.doesNotMatch(blocked.nextAction, /stop confirmed/i);
+  assert.equal(stops(), 1);
+});
+
+test("paired assignment follow drops denied stop guidance", async t => {
+  const { owner, reviewer, submit, prepare, stops } = await pairedStop(t);
+  const decision = await prepare();
+  const follow = () => owner.send({ kind: "follow", requestId: submit.requestId });
+  assert.match((await follow()).nextAction, /stop review/i);
+  await reviewer.send({ ...decision, decision: "deny" });
+  const result = await follow();
+  assert.equal(result.stage, "running");
+  assert.doesNotMatch(result.nextAction, /stop review|stop confirmed/i);
+  assert.equal(stops(), 0);
+});
 
 test("paired live stop requires independent review and a confirmed receipt even after losing the response", async t => {
   const { f, owner, reviewer, submit, prepare, record, stops, settle } = await pairedStop(t);

@@ -178,6 +178,22 @@ export class WorkerStopReview {
     } catch { /* An unverified binding never settles the operator's stop. */ }
   }
 
+  pairedStatus(record: WorkerRecord): "confirmed" | "pending" | undefined {
+    const runId = record.native?.runId;
+    if (!runId || record.retention === "unverified") return;
+    const stop = this.store.workerWorktrees.latestStop(record.id, Number(runId));
+    if (!stop?.client || stop.client.delegationId !== record.requestId || stop.card !== record.native?.taskId ||
+        String(stop.run) !== runId || stop.outcome === "superseded") return;
+    const request = taskActionRequest(this.store, stop.requestId, "task.stop");
+    if (!request) return;
+    try {
+      const bound = this.verify(request, stop.scopeDigest);
+      if (bound.record.native?.runId !== runId || bound.record.sessionId !== record.sessionId) return;
+      if (bound.saved.outcome === "confirmed") return "confirmed";
+      if (!bound.saved.outcome && !this.reviewReleased(bound.saved)) return "pending";
+    } catch { /* An unverified binding cannot establish a stop for this assignment. */ }
+  }
+
   confirmedStop(record: WorkerRecord, runId: string): WorkerStopRequest | undefined {
     const stop = this.store.workerWorktrees.latestStop(record.id, Number(runId));
     if (stop?.outcome !== "confirmed" || String(stop.run) !== runId || stop.card !== record.native?.taskId) return;

@@ -231,7 +231,8 @@ async function follow(store: OperationalStore, managed: ManagedDelegation, deps:
   const failed = preparationFailureReason(record);
   const native = record.native;
   const stage = failed ? "preparation" : record.retention === "unverified" ? "unverified" : native?.status ?? record.dispatch;
-  const reason = failed ?? attemptDetail(record);
+  const stop = stage === "blocked" || stage === "running" ? deps.pairedStopStatus?.(record) : undefined;
+  const reason = stop === "confirmed" ? "The reviewed stop confirmed this worker exited." : failed ?? attemptDetail(record);
   const settled = native?.runId && record.result?.runId === native.runId && record.dispatch === "settled" &&
     record.retention !== "unverified" ? record.result : undefined;
   const live = record.dispatch === "settled" && native?.runId && ["done", "archived"].includes(stage)
@@ -245,6 +246,8 @@ async function follow(store: OperationalStore, managed: ManagedDelegation, deps:
       verification: settled.application?.status, cleanup: settled.application?.cleanup } }),
     nextAction: failed ? "Review the retained preparation failure and request a fresh approval." :
       stage === "unverified" ? "Reconnect and inspect the same attempt. Do not retry dispatch." :
+      stop === "confirmed" ? "Stop confirmed. Review checkout retention and any changes before continuing." :
+      stop === "pending" ? "Follow the stop review for the decision and exit confirmation. Do not repeat the stop." :
       stage === "blocked" || stage === "triage" ? "Review the exact worker question or failure in Manager." :
       reviewVerdict.availability === "reported" && reviewVerdict.verdict === "request_changes"
         ? "The worker requested changes. Resolve the review findings and check verification separately." :

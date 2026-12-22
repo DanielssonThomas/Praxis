@@ -19,6 +19,7 @@ export type HeldTicketReview = { heldCard: NonNullable<ManagedDelegation["heldCa
 export type DelegationDependencies = {
   questions?: import("../../hermes-worktrees.js").HermesWorktreeService["operatorQuestions"];
   pairedStop?: import("../../hermes-worktrees.js").HermesWorktreeService["requestPairedStop"];
+  pairedStopStatus?: import("../../hermes-worktrees.js").HermesWorktreeService["pairedStopStatus"];
   reportingBoard?: import("@praxis/kanban").HermesKanban;
   telemetry?(managed: ManagedDelegation, after: number, limit: number, runId?: string):
     ReturnType<import("@praxis/kanban").HermesKanban["workerTelemetry"]>;
