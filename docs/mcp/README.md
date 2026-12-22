@@ -53,7 +53,9 @@ Use this table with the **local operator**. For inputs and recovery steps see th
 
 If `state` reports `degraded`, read the individual checks and errors. An `unverified` check leaves that source unknown. If `delegation.reason` is `reporting_reserved`, the selected profile is in use. Wait or choose another qualified worker in Settings for separate work. Leave the current reservation with its owner.
 
-For `provider-investigation/jira/mirror`, use an adapter whose `operate` input describes the mirror setting. Send only `{"enabled":false}` in `input` to pause or `{"enabled":true}` to resume a configured mirror. Keep `workspaceId` outside `input` and verify `mirrorEnabled` with `read` on `provider-investigation/jira`.
+Before changing `provider-investigation/jira/mirror`, inspect the `input` description on `operate`. Older adapters can list this operation without supporting its input. If the description does not mention `mirrorEnabled`, **do not send a request**. Check the adapter revision, update both scripts together if needed and check again on a fresh connection. Leave the mirror unchanged if the setting is still missing.
+
+When the description confirms support, send only `{"enabled":false}` in `input` to pause or `{"enabled":true}` to resume a configured mirror. Keep `workspaceId` outside `input` and verify `mirrorEnabled` with `read` on `provider-investigation/jira`.
 
 ### Send a Manager prompt
 
