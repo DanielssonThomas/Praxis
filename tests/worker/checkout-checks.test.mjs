@@ -212,21 +212,23 @@ test('prepared checks build the exact commit outside source and reject invalid a
   const repo = join(root, 'repo'), managed = join(root, 'praxis'), id = 'a'.repeat(64);
   const source = join(managed, 'worktrees', 'worker_' + id), artifacts = join(managed, 'artifacts');
   mkdirSync(repo); mkdirSync(artifacts, { recursive: true });
-  // Only this empty, test-owned directory is marked; query the attribute numerically,
-  // not through compact.exe's localized output.
-  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-  const compressed = path => {
-    const value = execFileSync(powershell,['-NoProfile','-NonInteractive','-Command',
-      '[int](Get-Item -LiteralPath $env:PRAXIS_FIXTURE_PATH -Force).Attributes'],
-      {encoding:'utf8',env:{...process.env,PRAXIS_FIXTURE_PATH:path}}).trim();
-    assert.match(value,/^\d+$/);
-    return (Number(value) & 0x800) !== 0;
+  // Only mark the empty test directory. Query attributes independently of the Windows language.
+  const system32 = join(process.env.SystemRoot ?? 'C:\\Windows','System32');
+  const compressed = paths => {
+    const values = execFileSync(join(system32,'WindowsPowerShell','v1.0','powershell.exe'),
+      ['-NoProfile','-NonInteractive','-Command',
+        '$ErrorActionPreference="Stop"; foreach($p in ($env:PRAXIS_FIXTURE_PATHS | ConvertFrom-Json)) { [int](Get-Item -LiteralPath $p -Force).Attributes }'],
+      {encoding:'utf8', windowsHide:true, env:{...process.env, PRAXIS_FIXTURE_PATHS:JSON.stringify(paths)}})
+      .trim().split(/\r?\n/);
+    assert.equal(values.length,paths.length);
+    return values.map(value => {
+      assert.match(value,/^\d+$/);
+      return (Number(value) & 0x800) !== 0;
+    });
   };
-  const compact = spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows','System32','compact.exe'),
-    ['/C',artifacts],{encoding:'utf8',windowsHide:true});
-  let compressionSupported = false;
-  if (compact.status === 0) compressionSupported = compressed(artifacts);
-  if (!compressionSupported) t.diagnostic('NTFS compression unavailable for the disposable artifacts folder; compression assertions not exercised.');
+  const mark = spawnSync(join(system32,'compact.exe'),['/C','/Q'],{cwd:artifacts,windowsHide:true});
+  const compressionSupported = mark.status === 0 && compressed([artifacts])[0];
+  if (!compressionSupported) t.diagnostic('NTFS compression unavailable for the disposable artifacts folder.');
   const git = (cwd, ...args) => execFileSync('git', ['-c','user.name=Fixture','-c','user.email=test@example.invalid',...args], { cwd, encoding:'utf8' }).trim();
   git(repo,'init','-q');
   const build = `node build.cjs --isolated`;
@@ -421,11 +423,9 @@ test('prepared checks build the exact commit outside source and reject invalid a
   git(source,'update-index','--add','--cacheinfo',`120000,${git(source,'rev-parse','HEAD:build.cjs')},unsafe`);
   git(source,'commit','-qm','unsupported entry'); assert.notEqual(run(git(source,'rev-parse','HEAD')).status,0);
   if (compressionSupported) {
-    assert.equal(compressed(artifacts),true,'fixture artifacts parent remains compressed');
-    const scratchCompression = Object.fromEntries(['src','tmp','npm-cache']
-      .map(name => [name,compressed(join(dirname(keptPath),name))]));
-    assert.deepEqual(scratchCompression,{'src':false,'tmp':false,'npm-cache':false},
-      'fresh scratch must not inherit compression');
+    const [parent,src,tmp,cache] = compressed([artifacts,...['src','tmp','npm-cache'].map(name => join(dirname(keptPath),name))]);
+    assert.equal(parent,true,'fixture artifacts parent remains compressed');
+    assert.deepEqual([src,tmp,cache],[false,false,false],'fresh scratch must not inherit compression');
   }
 });
 
