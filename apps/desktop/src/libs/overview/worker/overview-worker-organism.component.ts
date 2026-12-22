@@ -13,6 +13,7 @@ import { SessionControlMolecule } from "../control/session-control-molecule.comp
 export class OverviewWorkerOrganism {
   readonly pane = input.required<OverviewPane>();
   readonly expanded = input.required<boolean>();
+  readonly sessionReference = input<string>();
   readonly toggled = output<string>();
   readonly saving = input(false);
   readonly preferenceChanged = output<NonNullable<OverviewPane["preference"]>>();
@@ -21,6 +22,10 @@ export class OverviewWorkerOrganism {
   private readonly injector = inject(Injector);
 
   protected readonly sessionName = computed(() => this.pane().sessionName ?? this.pane().task.title);
+  protected readonly sessionLabel = computed(() => {
+    const reference = this.sessionReference();
+    return reference ? this.sessionName() + ", " + reference : this.sessionName();
+  });
   protected readonly status = computed(() => {
     const runtime = this.pane().runtime;
     return runtime.availability === "available" ? runtime.snapshot.status : "unavailable";

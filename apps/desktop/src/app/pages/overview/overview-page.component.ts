@@ -13,6 +13,25 @@ import { RouterLink } from '@angular/router';
 })
 export class OverviewPage {
   protected readonly overview = inject(OverviewService);
+  protected readonly sessionReferences = computed(() => {
+    const groups = new Map<string, string[]>();
+    for (const pane of this.overview.projection()?.panes ?? []) {
+      const name = (pane.sessionName ?? pane.task.title).trim().replace(/\s+/g, " ").toLowerCase();
+      const group = groups.get(name) ?? [];
+      group.push(pane.session.id);
+      groups.set(name, group);
+    }
+    const references = new Map<string, string>();
+    for (const ids of groups.values()) {
+      if (ids.length < 2) continue;
+      // Use the same suffix length for the group so a refresh cannot swap labels by position.
+      const limit = Math.max(...ids.map(id => id.length));
+      let length = 6;
+      while (length < limit && new Set(ids.map(id => id.slice(-length))).size < ids.length) length += 2;
+      for (const id of ids) references.set(id, "Session ending in " + id.slice(-length));
+    }
+    return references;
+  });
   private readonly jumpScope = computed(() => this.overview.showJump()
     ? this.overview.view() + "/" + this.overview.projection()?.page.number : null);
   protected readonly pageNumber = linkedSignal({ source: this.jumpScope, computation: () => "" });
