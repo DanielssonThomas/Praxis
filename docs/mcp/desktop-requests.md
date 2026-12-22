@@ -31,7 +31,7 @@ For the operator adapter, call `state` to confirm the workspace. Use its exact I
 
 1. The desktop displays the action, requester and short request ID. A pending request expires after 15 minutes. Select **Decline request** to refuse.
 2. Select the named check for a direct observation. If the button opens Setup or System health, follow the instructions in the banner and perform that action locally. Opening the page leaves the request pending. You can still decline it.
-3. The native action begins after an exact claim. A lost claim response stops execution. An interrupted result stays unconfirmed. **Refresh** can resend an existing result without repeating an action.
+3. Praxis normally waits for the host to confirm the exact request before it starts the action. If that reply is lost, the action does not start. [Locking a view locally](#review-access-on-this-computer) is the exception. The lock starts as soon as you choose the local lock control. An interrupted result stays unconfirmed. **Refresh** can resend an existing result without repeating the action.
 4. Call the tool with `kind` set to `status` and the same workspace, submission ID and action. To withdraw a pending request, set `kind` to `cancel`. Once running, use the native controls. A running request without a terminal receipt becomes interrupted after 30 minutes. After expiry, the desktop can confirm only the interruption. Check the original result before making another request. If you leave Setup during sign-in, Praxis checks the same attempt when you return or the visible review queue refreshes.
 
 If the host is offline, open **System health** in the installed app and choose **Retry local host** when available. Start the app first if it is closed. Reconnect and check the same request. If the initial request never reached the host, submitting the identical input and ID returns any existing receipt. A closed host cannot confirm an update, export or restart.
@@ -77,6 +77,10 @@ A completed exchange only confirms the supplied outcome. For example, `needs_set
 
 Use the selected workspace for access requests. Before selection, only Setup, recovery and folder selection are available. Accepting a request to unlock a view can use existing device access automatically. When a credential is required, enter it only in Praxis. The requesting client cannot supply an unlock value or receive the session.
 
-Opening a lock request never automatically unlocks the selected view. If the view already has the requested access, choose **Check current access**. A confirmed match returns `already_open` or `already_locked`. If it does not match, use the local control or decline the request. You can always lock a view locally, even if a review was withdrawn or the host disconnected.
+Requesting a lock or opening the request leaves access unchanged. If the view already has the requested access, choose **Check current access**. A confirmed match returns `already_open` or `already_locked`. If it does not match, use the local control or decline the request.
+
+**At the desktop**, you can lock a view even when the host is offline. Choosing **Lock overview** starts the lock before Praxis asks the host to record it. Withdrawing the request or losing that reply cannot undo the local lock. Check the view itself to confirm whether it locked. A requested unlock still waits for the host to confirm the request.
+
+**From the requesting client**, check `status` with the original workspace, submission ID and action. A `cancelled`, `running` or `interrupted` receipt alone cannot tell you whether the view is locked. Avoid repeating a lock just to obtain a receipt.
 
 A presentation check does not grant presentation access. Use the existing scoped presentation tools for a specific offer. Only the desktop can open or dismiss it. After a restart, inspect the original receipt and confirm the current state before repeating an action.

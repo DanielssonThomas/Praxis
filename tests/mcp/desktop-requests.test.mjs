@@ -83,6 +83,32 @@ test('operator discovers every reviewed setup action even while the desktop host
   assert.doesNotMatch(result.content[0].text, /private data/);
 });
 
+test('a lost review claim response leaves the operator lock in effect and the requested unlock stopped', async t => {
+  for (const action of ['lock_manager', 'unlock_manager']) {
+    const { f, review, status, ops } = await localReview(t, action);
+    const owner = f.owner;
+    f.owner = async input => {
+      const result = await owner(input);
+      if (input.kind === 'begin') throw Error('claim response lost');
+      return result;
+    };
+    const start = ops.length;
+    const execute = async () => { ops.push('execute'); };
+    if (action === 'lock_manager') {
+      await review.localLock(action, execute);
+      assert.deepEqual(ops.slice(start), ['execute', 'begin']);
+    } else {
+      await assert.rejects(review.run(action, execute, () => 'unlocked'), /interrupted/);
+      assert.deepEqual(ops.slice(start), ['begin']);
+    }
+    assert.equal((await status()).status, 'running');
+    assert.match(review.message(), /refresh/i);
+    await review.refresh(true);
+    assert.equal(ops.filter(op => op === 'execute').length, action === 'lock_manager' ? 1 : 0);
+    assert.ok(!ops.includes('finish'));
+  }
+});
+
 test('a late cancellation or queue failure can never suppress or repeat a local lock', async t => {
   const { f, review, status } = await localReview(t, 'lock_overview');
   await f.send({ ...selected, kind: 'cancel', action: 'lock_overview' });
