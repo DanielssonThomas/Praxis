@@ -16,7 +16,9 @@ After a decision, check the action and request reference above its result. If th
 
 ## Submit once
 
-Run `state` to confirm the workspace. Use its exact ID, or `null` if no workspace is selected. Generate one UUID for the action. Keep the three identifiers unchanged for the entire request.
+Choose the action from [Actions and outcomes](#actions-and-outcomes). Use the name as printed, such as `inspect_setup`. The desktop handles `review_desktop_request` itself. A client can check or withdraw its own pending request, and only the person at the desktop can carry it out.
+
+For the operator adapter, call `state` to confirm the workspace. Use its exact ID, or `null` if no workspace is selected. For a paired client, use the workspace from `connect`. Generate one UUID for the action. Reuse that workspace, action and submission ID when you check the result after reconnecting.
 
 ```json
 {
