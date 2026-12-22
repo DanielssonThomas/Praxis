@@ -2081,6 +2081,21 @@ for (const verdict of ["request_changes", "approve", undefined]) {
   });
 }
 
+test("Manager project preparation records only proven mode, status and pre-assignment application evidence", async () => {
+  const { projectPreparationEvidence: read } = await import("../../packages/mcp/dist/workspace-workers.js");
+  const failed = { stage: "post_work", status: "failed", detail: "private application detail" };
+  const expected = { mode: "compatible_downloads", status: "prepared" };
+  assert.deepEqual(read(undefined), { status: "unknown" });
+  assert.deepEqual(read({ ...expected, status: "private diagnostic" }), { status: "unknown" });
+  assert.deepEqual(read({ ...expected, mode: "private setting" }), { status: "unknown" });
+  assert.deepEqual(read({ ...expected, application: failed, detail: "private file" }), expected);
+  for (const status of ["waiting_capacity", "starting", "unavailable", "passed"]) {
+    assert.deepEqual(read({ ...expected, application: { ...failed, stage: "pre_assignment", status } }),
+      { ...expected, preAssignmentApplication: status });
+  }
+  assert.deepEqual(read({ ...expected, application: { stage: "pre_assignment", status: "private error" } }), expected);
+});
+
 test("the Manager discovers exact approved workers without inheriting their reporting grants", { timeout: 30_000 }, async (t) => {
   const f = await fixture(t, { workspaceDiscovery: true });
   await f.request({ kind: "select_profile", workspaceId: f.workspaceId, profile: f.profile.name });
@@ -2126,6 +2141,8 @@ test("the Manager discovers exact approved workers without inheriting their repo
   assert.deepEqual([row.taskId, row.sessionId, row.cardId], [created.taskId, created.sessionId, record.native.taskId]);
   const inspect = async () => (await call(manager, "inspect_workspace_worker", { sessionId: row.sessionId })).structuredContent;
   const detail = await inspect();
+  assert.equal(detail.worker.currentAction.preparation, "ready");
+  assert.deepEqual(detail.worker.currentAction.projectPreparation, { mode: "on_demand", status: "deferred" });
   assert.equal(detail.questions.access, "not_granted");
   assert.match(detail.questions.nextAction, /workerControl.*message/);
   const unavailableCard = { kind: "unavailable", resource: "session" };

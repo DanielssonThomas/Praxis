@@ -168,6 +168,23 @@ export function confirmedStartupTimeout(readiness: Worktree["projectReadiness"])
   return detail !== undefined && detail !== preparationDeadlineMessage && !Object.values(startupFailures).some(message => message === detail);
 }
 
+const recordedPreparation = z.object({
+  mode: z.enum(["on_demand", "compatible_downloads", "evaluate_migration"]),
+  status: z.enum(["deferred", "preparing", "prepared", "unavailable", "failed", "interrupted"]),
+});
+const recordedApplication = z.object({
+  stage: z.literal("pre_assignment"),
+  status: z.enum(["waiting_capacity", "starting", "verifying", "passed", "failed", "unavailable", "interrupted"]),
+});
+
+// A ready checkout can have deferred dependencies. Project the admission receipt, never today's setting.
+export function projectPreparationEvidence(value: Worktree["projectReadiness"]): WorkspaceWorkerAction["projectPreparation"] {
+  const project = recordedPreparation.safeParse(value);
+  if (!project.success) return { status: "unknown" };
+  const app = recordedApplication.safeParse(value?.application);
+  return app.success ? { ...project.data, preAssignmentApplication: app.data.status } : project.data;
+}
+
 function interruptedInstall(record: Worktree): boolean {
   const readiness = record.projectReadiness;
   if (record.admissionFailure || record.preparedBrief || !record.staged?.rootAnchor || !record.staged.gitAnchor ||
@@ -450,6 +467,7 @@ export function inspectWorkspaceWorker(store: OperationalStore, board: Board, se
   if (!current) return;
   const { record, enrollment, workLocation, approvalId, approvalState, approvalRecordedAt } = current;
   const currentAction: WorkspaceWorkerAction = { preparation: record.preparation, dispatch: record.dispatch,
+    projectPreparation: projectPreparationEvidence(record.projectReadiness),
     reviewVerdict: { availability: "unavailable" } };
   if (unsubmitted(current)) return { ...summary(store, current), workspaceId: selected.id, workload: "active",
     assignment: { requestId: record.requestId, approvalId, approvalState, approvalRecordedAt, ownerBinding: "unbound" },
