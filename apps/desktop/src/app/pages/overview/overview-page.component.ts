@@ -1,4 +1,4 @@
-import { afterNextRender, afterRenderEffect, Component, DestroyRef, inject, Injector } from "@angular/core";
+import { afterNextRender, afterRenderEffect, Component, computed, DestroyRef, inject, Injector, linkedSignal } from "@angular/core";
 import { DOCUMENT } from "@angular/common";
 import { ButtonAtom } from "../../../libs/ui/button";
 import { OperatorUnlockMolecule } from "../../../libs/ui/operator-unlock";
@@ -13,6 +13,24 @@ import { RouterLink } from '@angular/router';
 })
 export class OverviewPage {
   protected readonly overview = inject(OverviewService);
+  private readonly jumpScope = computed(() => this.overview.showJump()
+    ? this.overview.view() + "/" + this.overview.projection()?.page.number : null);
+  protected readonly pageNumber = linkedSignal({ source: this.jumpScope, computation: () => "" });
+  protected readonly invalidPage = linkedSignal({ source: this.jumpScope, computation: () => false });
+
+  protected jump(event: SubmitEvent): void {
+    event.preventDefault();
+    if (!this.overview.canJump()) return;
+    const value = this.pageNumber().trim();
+    const target = Number(value);
+    if (!/^[0-9]+$/.test(value) || !this.overview.validPage(target)) {
+      this.invalidPage.set(true);
+      return;
+    }
+    this.invalidPage.set(false);
+    this.pageNumber.set("");
+    void this.overview.goToPage(target);
+  }
 
   private readonly document = inject(DOCUMENT);
   private readonly injector = inject(Injector);
