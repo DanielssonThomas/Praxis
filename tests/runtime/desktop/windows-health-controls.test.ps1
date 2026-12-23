@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+[Console]::WriteLine('Loading Windows health controls.')
 . (Join-Path $PSScriptRoot 'windows-health-controls.ps1')
 
 # Simulated automation elements only. No desktop, process, or real control is queried.
@@ -50,6 +51,7 @@ function Reset-Fixture([string]$scenario) {
   $script:clicks = 0
 }
 
+[Console]::WriteLine('Running Windows health controls.')
 foreach ($case in @('stale','changed','empty')) {
   Reset-Fixture $case
   Invoke-PraxisHealthNavigation $script:app

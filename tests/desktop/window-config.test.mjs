@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { runHealthFixture } from "../runtime/desktop/windows-health-runner.mjs";
 
 const directory = new URL("../../apps/desktop/src-tauri/", import.meta.url);
 
@@ -9,17 +10,27 @@ async function config(file) {
 }
 
 test("installed Windows health navigation reacquires the owned window and distinguishes both links",
-  { skip: process.platform !== "win32", timeout: 15_000 }, async () => {
-    const { execFile } = await import("node:child_process");
+  { skip: process.platform !== "win32", timeout: 50_000 }, async () => {
     const { join } = await import("node:path");
     const { fileURLToPath } = await import("node:url");
-    const { promisify } = await import("node:util");
     const powershell = join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
     const fixture = fileURLToPath(new URL("../runtime/desktop/windows-health-controls.test.ps1", import.meta.url));
-    const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-STA", "-File", fixture],
-      { windowsHide: true, timeout: 12_000 });
-    assert.match(stdout, /Installed health control checks passed\./);
+    await runHealthFixture(powershell, ["-NoProfile", "-NonInteractive", "-STA", "-File", fixture]);
   });
+
+test("Windows health fixture timeouts distinguish startup from simulated navigation", { timeout: 30_000 }, async () => {
+  const wait = "setTimeout(() => {}, 10_000)";
+  const loading = "console.log('Loading Windows health controls.');";
+  const running = "console.log('Running Windows health controls.');";
+  const run = (script, limits) => runHealthFixture(process.execPath, ["-e", script], limits);
+
+  await assert.rejects(run(wait, { startupMs: 200 }), /timed out during PowerShell startup\.$/);
+  await assert.rejects(run(loading + running + wait, { navigationMs: 200 }),
+    /timed out during simulated navigation\.$/);
+  await assert.rejects(run(loading + "throw Error('private-fixture-marker')"),
+    { message: "Windows health fixture failed during UI Automation loading." });
+  await assert.rejects(run(loading + running), /incomplete during simulated navigation\.$/);
+});
 
 test("the main window has both desktop update permissions", async () => {
   const [capability, manifest] = await Promise.all([
