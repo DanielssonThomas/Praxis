@@ -329,7 +329,13 @@ export class OverviewService {
         let classification = classifyPane(pane, source.kind === "worktree" ? source.overview : undefined);
         if (pane.usageNotice && classification.view === "history") classification = { view: "attention", reason: pane.usageNotice };
         const attempt = checked[index];
-        if (attempt?.pending && classification.view === "history") classification = { view: "attention", reason: attempt.pending };
+        if (attempt?.pending && classification.view === "history") {
+          // Only the lifecycle owner can establish the outcome of this exact run.
+          const reason = attempt.earlierQuestion
+            ? `${classification.reason} ${attempt.pending} This run cannot receive replies.`
+            : attempt.pending;
+          classification = { view: "attention", reason };
+        }
         if (classification.view === "attention" && attempt?.preference) {
           const replacement = attempt.lineage && replacements.get(attempt.lineage);
           if (replacement && replacement.runId && replacement.number > attempt.number) {

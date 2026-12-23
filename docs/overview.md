@@ -6,6 +6,8 @@ Run `/overview` or `/o` from Manager. The desktop opens **Active** and shows up 
 - **Needs attention** explains held, blocked, failed or uncertain attempts. Check the reason, then expand the session before deciding whether to intervene. An outstanding control stays accessible.
 - **History** keeps verified completions, confirmed stops, dismissed attempts and replaced failures available for review.
 
+A verified completion, confirmed stop or released archive can stay in **Needs attention** when a question has no recorded reply or the worker never confirmed it received one. Review the question and any reply in Manager. That run has ended. A released checkout is no longer available. Check the result or retained checkout before starting new work. A current question or a request to resume a blocked worker has its own review. Follow the current prompt in Manager or Activity.
+
 Expand an inactive failure and choose **Dismiss to History**. To undo, expand that attempt in **History** and choose **Restore to Needs attention**. This changes the display only. It never stops a worker, removes a checkout, releases a credential or updates Jira. A new review, question or change in the attempt can bring it back. If the attempt changes while you act, refresh and check the new reason.
 
 **Open verified run** opens the later successful attempt for the same collaboration plan and role. A similar title or shared ticket alone cannot move a failure into History. If the later verification is no longer current, review both attempts again.

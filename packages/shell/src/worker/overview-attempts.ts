@@ -21,7 +21,7 @@ export function attemptObservation(requestId: AttemptPreference["requestId"], re
 }
 export type AttemptObservation = ReturnType<typeof attemptObservation>;
 type OverviewAttempt = Pick<ManagedDelegation, "taskId" | "sessionId"> & {
-  number: number; lineage?: string; pending?: string; preference?: AttemptPreference; runId?: string;
+  number: number; lineage?: string; pending?: string; earlierQuestion?: boolean; preference?: AttemptPreference; runId?: string;
 };
 
 export function inspectAttempt(store: OperationalStore, workspaceId: AttemptPreference["workspaceId"],
@@ -72,7 +72,15 @@ export function inspectAttempt(store: OperationalStore, workspaceId: AttemptPref
     const reply = lifecycle.latestQuestionReply(event.id);
     const ack = reply && store.getEvent(workerReplyAcknowledgementId(reply.requestId));
     if (!reply || ack?.details?.type !== "worker_report" || ack.subject.id !== sessionId ||
-        ack.details.acknowledgesReply !== reply.requestId) return pending("Review the unanswered worker question in Manager.");
+        ack.details.acknowledgesReply !== reply.requestId) {
+      const reason = reply
+        ? "Receipt of the reply is unconfirmed. Review the question in Manager."
+        : "Review the unanswered worker question in Manager.";
+      // Removed checkouts have no live reader. Only the lifecycle owner can confirm their release.
+      const released = !live && record.retention === "removed" && lifecycle.workload(record) === "history" &&
+        (!result || result.runId === native?.runId);
+      return { ...pending(reason), earlierQuestion: Boolean(settled || released) };
+    }
   }
   if (!interrupted && !failed && !verified) return;
   if (!related.some(item => item.requestId === requestId) || record.retention === "removing" || record.retention === "removed" ||
