@@ -90,15 +90,37 @@ async function sample(page, selector, { event = "click", activations = 1 } = {},
   return page.evaluate(() => window.panelMotion);
 }
 
-async function rapidToggle(button) {
-  await button.evaluate(async (element) => {
+async function rapidToggle(button, animatedDock = false) {
+  await button.evaluate(async (element, animatedDock) => {
     const frame = () => new Promise(requestAnimationFrame);
-    for (const frames of [4, 3, 0]) {
+    const toggle = () => {
       element.focus();
       element.click();
+    };
+    if (animatedDock) {
+      // Reversing very early shortens the fade enough to fit between two slow frames.
+      // Drive each click by visible progress, independent of the display's refresh rate.
+      const dock = document.getElementById(element.getAttribute("aria-controls")).parentElement;
+      const waitForOpacity = async (reached) => {
+        const start = performance.now();
+        do {
+          await frame();
+          if (reached(Number(getComputedStyle(dock).opacity))) return;
+        } while (performance.now() - start < 300);
+        throw new Error("Dock opacity did not reach the reversal point");
+      };
+      toggle();
+      await waitForOpacity((opacity) => opacity >= 0.75);
+      toggle();
+      await waitForOpacity((opacity) => opacity <= 0.3);
+      toggle();
+      return;
+    }
+    for (const frames of [4, 3, 0]) {
+      toggle();
       for (let count = 0; count < frames; count++) await frame();
     }
-  });
+  }, animatedDock);
 }
 
 const visibleFrame = ({ inactive, visibility }) => !inactive && visibility === "visible";
@@ -199,7 +221,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 360, height: 620 
         await closed();
         const triggerFocus = panel.name === "Menu" ? /^Menu$/ : /^activity-toggle$/;
         const openFocus = panel.name === "Menu" ? triggerFocus : /^activity-title$/;
-        record("rapid open close reopen", await sample(page, panel.selector, { activations: 3 }, () => rapidToggle(button)),
+        record("rapid open close reopen", await sample(page, panel.selector, { activations: 3 }, () => rapidToggle(button, !reducedMotion)),
           [openFocus, triggerFocus]);
         assert.equal(await button.getAttribute("aria-expanded"), "true");
         await content.waitFor();
