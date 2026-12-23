@@ -62,4 +62,30 @@ test("Windows observer distinguishes a recycled live PID from its recorded owner
   assert.equal(await settled(), false, "matching distinct launcher remains live");
   publish(2147483647, "|1", { pid: process.pid, started_at: "|" + (BigInt(stamp) - 10000n) });
   assert.equal(await settled(), true, "recycled distinct launcher is departed");
+
+  await t.test("denied Windows probes require a proven later creation time for the exact ID", async t => {
+    const kill = process.kill.bind(process);
+    let code = "EPERM";
+    t.mock.method(process, "kill", (pid, signal) => {
+      if (pid === process.pid && signal === 0) throw Object.assign(new Error("denied"), { code });
+      return kill(pid, signal);
+    });
+    const earlier = "|" + (BigInt(stamp) - 10000n);
+    publish(process.pid, earlier);
+    assert.equal(await settled(), true, "local creation time proves a protected ID was reused");
+    publish(2147483647, "|1", { pid: process.pid, started_at: earlier });
+    assert.equal(await settled(), true, "the recorded launcher also exited");
+    for (const previous of [BigInt(stamp), BigInt(stamp) - 1n, BigInt(stamp) + 10000n, "1.5", "0"]) {
+      publish(process.pid, "|" + previous);
+      assert.equal(await settled(), false, "same, adjacent, older or malformed observations cannot prove reuse");
+    }
+    publish(process.pid, earlier);
+    code = "EIO";
+    assert.equal(await settled(), false, "an unrelated observation failure is not permission denial");
+    code = "EPERM";
+    try {
+      delete process.env.SystemRoot;
+      assert.equal(await settled(), false, "a missing observation cannot prove a denied process exited");
+    } finally { process.env.SystemRoot = systemRoot; }
+  });
 });

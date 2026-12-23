@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { WorkerQuestionScope } from "@praxis/contracts";
-import { differentWindowsProcessBirth } from "./windows-process-identity.js";
+import { deniedWindowsProcessReused, differentWindowsProcessBirth } from "./windows-process-identity.js";
 import type {
   NativeWorktreeScope,
   NativeRecovery,
@@ -125,7 +125,12 @@ function readBlockedQuestion(database: DatabaseSync, card: string, run: z.infer<
 }
 function mayBeAlive(pid: number, startedAt: string, deadline: number): boolean {
   try { process.kill(pid, 0); }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    return code !== "EPERM" || process.platform !== "win32" || performance.now() >= deadline ||
+      !deniedWindowsProcessReused(pid, startedAt);
+  }
   return process.platform !== "win32" || performance.now() >= deadline || !differentWindowsProcessBirth(pid, startedAt);
 }
 
