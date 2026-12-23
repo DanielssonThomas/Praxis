@@ -4,7 +4,8 @@ import { DesktopBridge, type ManagerConnection } from "./desktop-bridge.service"
 
 const HEALTH_CHECK_INTERVAL_MS = 3_000;
 const recoveryMessage = {
-  previous: "An earlier Manager service is still running. Let active jobs finish, then close and reopen Praxis.",
+  previous: "Praxis kept the earlier Manager service because it could not verify a safe update. Check Activity and System health. If no work is active, close and reopen Praxis.",
+  upgradeWork: "Praxis found unfinished work during the Manager update. Check Activity and Overview. Once work is complete, close and reopen Praxis.",
   unverified: "Praxis could not verify the Manager service. Check System health before restarting. Leave other processes running.",
   reopen: "The Manager service did not start. Close and reopen Praxis. If it still fails, check System health.",
   repair: "The Manager service files could not be verified. Check the Praxis installation before trying again.",

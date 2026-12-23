@@ -168,7 +168,11 @@ function preSubmitCandidate(database: DatabaseSync, row: Record<string, unknown>
 }
 
 function pendingWork(database: DatabaseSync, handoff?: Handoff): HandoffCandidate[] | undefined {
-  if (database.prepare(pendingControls).get()) return;
+  function unfinished(): undefined {
+    handoff?.onPendingWork?.();
+    return undefined;
+  }
+  if (database.prepare(pendingControls).get()) return unfinished();
   const deadline = performance.now() + 6_000;
   const decisions = database.prepare(pendingDecisions).iterate();
   const workers = hasTable(database, "worker_worktree") ? database.prepare(`SELECT * FROM worker_worktree WHERE
@@ -176,9 +180,9 @@ function pendingWork(database: DatabaseSync, handoff?: Handoff): HandoffCandidat
     OR json_extract(payload, '$.preparation') = 'preparing' OR json_extract(payload, '$.result.status') = 'verifying'
     OR json_extract(payload, '$.retention') = 'removing'`).iterate() as Iterable<WorkerRow> : [];
   if (hasTable(database, "worker_application_lease") && database.prepare(
-    "SELECT 1 FROM worker_application_lease WHERE status IN ('active','releasing') LIMIT 1").get()) return;
+    "SELECT 1 FROM worker_application_lease WHERE status IN ('active','releasing') LIMIT 1").get()) return unfinished();
   if (hasTable(database, "worker_npm_install") && database.prepare(
-    "SELECT 1 FROM worker_npm_install WHERE phase='deleting' LIMIT 1").get()) return;
+    "SELECT 1 FROM worker_npm_install WHERE phase='deleting' LIMIT 1").get()) return unfinished();
   const eligible = handoff && digest.test(handoff.board) && hasTable(database, "worker_application_lease") &&
     hasTable(database, "worker_npm_install");
   const candidates: HandoffCandidate[] = [];
@@ -228,8 +232,10 @@ function openOperationsFence(path: string, handoff?: Handoff) {
   try {
     const before = lstatSync(path, { bigint: true });
     if (!before.isFile() || !before.ino || realpathSync.native(path) !== path) return;
-    database = new DatabaseSync(path, { timeout: 0 });
+    // Only the startup handoff can wait for a brief journal write. Probes must remain nonblocking.
+    database = new DatabaseSync(path, { timeout: handoff ? 750 : 0 });
     database.exec("BEGIN IMMEDIATE");
+    if (handoff) database.exec("PRAGMA busy_timeout = 0");
     const after = lstatSync(path, { bigint: true });
     const version = database.prepare("PRAGMA user_version").get()?.user_version;
     if (after.dev !== before.dev || after.ino !== before.ino || version !== 1) return;

@@ -27,6 +27,8 @@ In the desktop Manager, the reply card shows a loading ring and active Hermes to
 
 You can keep working in the other desktop views. Leave the current conversation and any approved worker requests in place. Check **System health** before sending a new request.
 
+If an update leaves the earlier Manager service running, check **Activity** and **Overview** before closing Praxis. A message about unfinished work means the last update check observed a pending control, queued work, an application lease or cleanup. Let it finish. If Praxis could not verify a safe update, check **System health** as well. This warning alone does not establish that a job is running. Once no work is active, close and reopen Praxis. Check your original requests after reconnecting. Leave other processes running.
+
 While the desktop is open, Praxis checks the gateways of its verified shared Codex setup managed by the Windows Hermes package manager every 30 seconds. When a connection is refused, it checks the local profile, service, runtime and native process ownership under the setup lock. Only a confirmed absence allows a launch. A timeout, authentication failure, pending transfer or unverified owner prevents it. A reviewed dedicated Worker dispatcher starts first.
 
 Praxis waits up to 25 seconds for each launched gateway to respond. It makes one launch attempt until it observes a healthy gateway again. If startup fails, close and reopen Praxis after checking System health. Leave other processes running. Recovery keeps the existing profile and never resends your message. Check the original request and its history before deciding what to do next.

@@ -9,6 +9,7 @@ export type HandoffCandidate = WorktreeScope & (
 );
 
 export type Handoff = { board: string; intakeBoard?: string;
+  onPendingWork?(): void;
   proveAndRetire(candidates: HandoffCandidate[], independentlyOwnedCards: string[] | undefined): Promise<boolean> | boolean;
 };
 

@@ -219,7 +219,7 @@ export async function waitForManagedMcp(observe) {
   return false;
 }
 
-export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, board, environment, key, observed, observe, verify }) {
+export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, board, environment, key, observed, observe, verify, onPendingWork }) {
   if (process.platform !== "win32" || !["legacy", "stale"].includes(observed.state)) return false;
   const helper = fileURLToPath(new URL("../hermes/managed-mcp-owner.py", import.meta.url));
   const invoke = async (operation, expected, operations, independentlyOwnedCards) => {
@@ -243,6 +243,7 @@ export async function recoverIdleManagedMcp({ root, state, python, releaseRoot, 
     await delay(100);
     return await fenceIdleManagedMcpOperations(join(root, "operations.sqlite"), {
       board: environment.PRAXIS_KANBAN_WORKTREE_IDENTITY,
+      onPendingWork,
       intakeBoard: createHash("sha256").update(JSON.stringify([board.boardHome, environment.PRAXIS_KANBAN_BOARD])).digest("hex"),
       async proveAndRetire(operations, independentlyOwnedCards) {
         return await verify() && await invoke("retire", owner, operations, independentlyOwnedCards) === true;

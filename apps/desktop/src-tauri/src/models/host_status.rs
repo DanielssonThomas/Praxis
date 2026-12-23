@@ -50,6 +50,7 @@ pub(crate) enum HostStage {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ManagerRecovery {
     Previous,
+    UpgradeWork,
     Unverified,
     Reopen,
     Repair,
