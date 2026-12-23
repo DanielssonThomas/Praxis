@@ -9,7 +9,10 @@ import { localOperatorGuard, readOperatorJson } from "@praxis/approvals/http";
 import { mcpAuthoritySchema } from "@praxis/mcp";
 import { reviewedWorkerMessageText } from "@praxis/hermes-runtime";
 import { OperationalStore } from "@praxis/state";
-import { importTargetSchema, operatorForecastEditSchema, workspaceIdSchema, type ImportTarget, type WorkspaceId } from "@praxis/contracts";
+import {
+  importTargetSchema, operatorForecastEditSchema, ticketIntakeRequestSchema, workspaceIdSchema,
+  type ImportTarget, type WorkspaceId,
+} from "@praxis/contracts";
 import { githubIssueProviderFromEnv, HermesKanban, KanbanBoard, KanbanError, TicketIntake } from "./index.js";
 import type { VerifyJiraImport } from "./models/kanban.model.js";
 import type { EstimateSection, ExecutionReader, BoardKeys } from "./models/http.model.js";
@@ -37,7 +40,12 @@ const executionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ ...ticketRun, kind: z.literal("message"), submissionId: z.string().uuid(), message: reviewedWorkerMessageText }),
 ]);
 export type TicketExecutionRequest = z.infer<typeof executionSchema>;
-const recoverySchema = z.strictObject({action:z.literal('recover'), workspaceId:z.string().min(1).max(128), requestId:z.string().uuid(), digest:z.string().regex(/^[a-f0-9]{64}$/)});
+const recoverySchema = z.strictObject({
+  action: z.literal("recover"),
+  workspaceId: workspaceIdSchema,
+  requestId: ticketIntakeRequestSchema.shape.requestId,
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+});
 const firstTicketRecoverySchema = z.strictObject({ action: z.literal("resume_first_ticket"), workspaceId: workspaceIdSchema });
 
 function send(response: ServerResponse, status: number, value: unknown): void {
