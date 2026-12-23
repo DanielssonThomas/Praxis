@@ -68,6 +68,8 @@ export function desktopSystemHealth(dependencies: Dependencies) {
 
   function inspect() {
     const manager = Promise.resolve().then(dependencies.managerStatus);
+    // Proving an existing checkout and inspecting repositories share one health budget.
+    const workspaceDeadline = AbortSignal.timeout(8_000);
     let verifyScope: (() => void) | undefined;
     const workspace = Promise.resolve().then(async () => {
       const owner = dependencies.workspaces;
@@ -80,7 +82,8 @@ export function desktopSystemHealth(dependencies: Dependencies) {
       };
       if (!scope.workspaceId) return;
       // Existing checkouts can time out during the enrollment proof. Only an absent selection means no workspace.
-      const selection = await owner.desktopSelectedForManager();
+      const selection = await owner.desktopSelectedForManager(workspaceDeadline);
+      workspaceDeadline.throwIfAborted();
       verifyScope();
       if (selection?.selected.id !== scope.workspaceId) throw new Error("Workspace proof unavailable.");
       const verifySelection = verifyScope;
@@ -122,14 +125,14 @@ export function desktopSystemHealth(dependencies: Dependencies) {
           repository.checkouts.map(checkout => [repository.id, checkout.id] as const));
         if (!registered.length) return observed("unconfigured");
         if (registered.length > 24) return observed("unverified");
-        const signal = AbortSignal.timeout(8_000);
         const available = await Promise.all(registered.map(async ([repositoryId, checkoutId]) => {
           const checkout = registry.registeredCheckout(selected.id, repositoryId, checkoutId);
           if (!checkout?.checkoutAnchor || !checkout.repositoryAnchor) return false;
           const anchors = { ...checkout, checkoutAnchor: checkout.checkoutAnchor, repositoryAnchor: checkout.repositoryAnchor };
-          const layout = await readGitLayout(checkout.path, ".git", [checkout.path], signal, anchors);
+          const layout = await readGitLayout(checkout.path, ".git", [checkout.path], workspaceDeadline, anchors);
           return layout.checkoutAnchor === checkout.checkoutAnchor && layout.repositoryAnchor === checkout.repositoryAnchor;
         }));
+        workspaceDeadline.throwIfAborted();
         selection.verify();
         return observed(available.every(Boolean) ? "ready" : "unavailable");
       }),
