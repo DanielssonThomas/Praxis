@@ -26,15 +26,36 @@ codex mcp add praxis -- (Get-Command node.exe).Source $adapter
 
 Open a fresh Codex session and ask for `praxis.state` and `praxis.follow`. If the app is unavailable or its host is ambiguous, calls fail. The adapter checks the current grant and finds the bundled child of the installed desktop on each call. If the configured Node executable changes during an upgrade, register the current executable again.
 
+Use this table with the **local operator**. For inputs and recovery steps see the [operation inventory](operations.md). A [paired assistant](paired.md) has its own tools and workspace grant. A scoped worker uses the reporting tools for its assignment.
+
 | Tool | Purpose |
 | --- | --- |
-| `state` | Read health, recent requests, operation outcomes and Activity counts. Supply the returned fingerprint as `after` with `waitSeconds` up to 20 for a bounded change check. |
-| `follow` | With a task ID, read its Overview pages and exact Manager receipts, including earlier or interrupted attempts. Omit the ID to scan all workers. Board counts always cover the whole board. Only matching sessions share verification evidence. |
-| `read` | Read an allowlisted app view, including Manager, settings, Activity, reports, integrations and workspaces. Use `page` for Overview and `offset` and `limit` for top-level lists. |
+| `state` | Read health, decisions and recent attempts. To wait for a change, pass the fingerprint as `after` with `waitSeconds` up to 20. |
+| `read` | Read a named [application view](operations.md). Use `page` for Overview and `offset` and `limit` for top-level lists. |
+| `workers` | Check the selected workspace, qualified profile, checkouts and 30 most recent individual requests. |
+| `follow` | Supply a task ID for its Overview pages and Manager receipts, including earlier attempts. Omit it to scan all workers. Board counts cover the whole board. |
+| `events` | Resume host history or one prepared worker from its cursor. Drain `more` and check for gaps before relying on the history. |
 | `operations` | Inspect bounded Activity history and recovery actions by operation ID. |
-| `workers` | Refresh Manager results, including the 30 latest individual requests. Use checkout and workspace IDs from this response. |
-| `delegate` | Submit a scoped prepared task for Activity review. Keep the same submission UUID if the response is lost. Inspect existing work before retrying. |
-| `operate` | Invoke an allowlisted operator action with the selected workspace ID and the existing desktop request body. Use the [desktop contracts](../../apps/desktop/src/generated/desktop-ipc.ts) for inputs. |
+| `manager_turn_status` | Look up one regular Manager turn with the original workspace and turn ID after a slow or interrupted reply. |
+| `delegate` | Submit a prepared task for Activity review. Save the submission UUID and request ID. Check the original request before any retry. |
+| `questions` | Check one live worker request and run. Use `nextBefore` as `before` until absent, even on an empty page. |
+| `request_answer` | Propose an answer to the exact question for Activity review. After approval check `questions` for `worker_acknowledged`. |
+| `request_stop` | Request Activity review for one exact running standalone worker. Inspect the returned review ID and wait for confirmed exit after approval. The checkout is retained. |
+| `desktop_request` | Request, check or cancel a [local action](desktop-requests.md) with one stable UUID. The desktop owner decides. Check the outcome before assuming the action took effect. |
+| `operate` | Call a named [operator action](operations.md) with the selected workspace and reviewed input. Inspect the exact Activity request before deciding. |
+
+### If controls are missing after an update
+
+1. Keep the original workspace, task, request, run, turn and submission IDs. Let any active Manager reply finish. A connection opened before the update can still show the old tools.
+2. Check that the registered operator uses the reviewed `codex-mcp.mjs` and `desktop-discovery.mjs` from the intended revision. If the deployed scripts are older, update both together. Keep the existing registration and grant unless their owner changes them.
+3. Open a fresh operator connection and list its tools. Compare them with the table above. A desktop restart alone can leave a client using its earlier list. If a tool is still missing, verify the client role and adapter revision before acting.
+4. Call `state` and `workers` and confirm the workspace. Check the original task with `follow` or the original turn with `manager_turn_status`. Do not repeat a request just because you reconnected.
+
+If `state` reports `degraded`, read the individual checks and errors. An `unverified` check leaves that source unknown. If `delegation.reason` is `reporting_reserved`, the selected profile is in use. Wait or choose another qualified worker in Settings for separate work. Leave the current reservation with its owner.
+
+Before changing `provider-investigation/jira/mirror`, inspect the `input` description on `operate`. Older adapters can list this operation without supporting its input. If the description does not mention `mirrorEnabled`, **do not send a request**. Check the adapter revision, update both scripts together if needed and check again on a fresh connection. Leave the mirror unchanged if the setting is still missing.
+
+When the description confirms support, send only `{"enabled":false}` in `input` to pause or `{"enabled":true}` to resume a configured mirror. Keep `workspaceId` outside `input` and verify `mirrorEnabled` with `read` on `provider-investigation/jira`.
 
 ### Send a Manager prompt
 
